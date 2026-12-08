@@ -237,7 +237,7 @@ fn nearby_model(g: &Game, me: u64, p: [f32; 3]) -> Option<u64> {
 
 fn ped_model() -> Result<(u64, String), String> {
     let (key, name) = chosen();
-    if valid_ped(key) { Ok((key, name)) } else { Err(format!("{name} is not a valid person here")) }
+    if valid_ped(key) { Ok((key, name)) } else { Err(format!("{name}: {}", tr("not a valid person here"))) }
 }
 
 fn valid_ped(key: u64) -> bool {
@@ -250,7 +250,7 @@ pub fn spawn_story(g: &Game, key: u64) -> Result<[u64; 2], String> {
     let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
     let story = peds_near(g, me, p, 300.0).into_iter().filter(|&e| read::<u64>(ptr(e + 0x20) + 0x60).is_some_and(|k| is_story(g, k))).count();
     if story >= STORY_MAX {
-        return Err(format!("{story} story characters around already ({STORY_MAX} at a time, they are heavy)"));
+        return Err(tr("{n} story characters around already ({max} at a time, they are heavy)").replacen("{n}", &story.to_string(), 1).replacen("{max}", &STORY_MAX.to_string(), 1));
     }
     spawn_beside(g, key)
 }
@@ -318,9 +318,9 @@ pub fn spawn(g: &Game) -> String {
         })
         .count();
     if capped {
-        format!("spawned {made}/{n} {name} (story characters: {STORY_MAX} at a time, they are heavy)")
+        tr("spawned {made}/{n} {name} (story characters: {max} at a time, they are heavy)").replacen("{made}", &made.to_string(), 1).replacen("{n}", &n.to_string(), 1).replacen("{name}", &name, 1).replacen("{max}", &STORY_MAX.to_string(), 1)
     } else {
-        format!("spawned {made}/{n} {name}")
+        tr("spawned {made}/{n} {name}").replacen("{made}", &made.to_string(), 1).replacen("{n}", &n.to_string(), 1).replacen("{name}", &name, 1)
     }
 }
 
@@ -817,7 +817,7 @@ pub fn spawn_enemies(g: &Game) -> String {
         let Some((ped, thread)) = create(g, model, [x, y, z], heading, hostile) else { continue };
         if peds.is_empty() && crate::scriptthread::call(move || native(IS_PED_A_COP, &ped).is_some_and(|r| r[0] & 0xff != 0)) == Some(true) {
             delete(ped);
-            let Some(k) = nearby_model(g, me, p) else { return format!("{name} is law (won't attack) and nobody around to copy") };
+            let Some(k) = nearby_model(g, me, p) else { return tr("{name} is law (won't attack) and nobody around to copy").replacen("{name}", &name, 1) };
             (model, name) = (k, tr("a local (law won't attack)").into());
             let Some(made) = create(g, model, [x, y, z], heading, hostile) else { continue };
             peds.push((made.0, made.1, i));
@@ -844,7 +844,7 @@ pub fn spawn_enemies(g: &Game) -> String {
         crate::scriptthread::call_in(thread, has_ped_task, std::time::Duration::from_secs(5), move || let_go(ped));
         log!("people: enemy {name} {ped:x?}");
     }
-    format!("{} of {n} enemies ({name}) ~{ENEMY_RANGE:.0} m away", peds.len())
+    tr("{n} of {total} enemies ({name}) ~{range} m away").replacen("{n}", &peds.len().to_string(), 1).replacen("{total}", &n.to_string(), 1).replacen("{name}", &name, 1).replacen("{range}", &format!("{ENEMY_RANGE:.0}"), 1)
 }
 
 pub fn fight(peds: Vec<[u64; 2]>, target: Option<[u64; 2]>) -> usize {
@@ -901,7 +901,7 @@ pub fn dismiss(_g: &Game) -> String {
         n
     });
     match r {
-        Some((n, _)) => format!("{n} bodyguards dismissed"),
+        Some((n, _)) => tr("{n} bodyguards dismissed").replacen("{n}", &n.to_string(), 1),
         None => tr("could not reach the bodyguards' script").into(),
     }
 }
@@ -991,7 +991,7 @@ pub fn give_weapons(g: &Game) -> String {
     })
     .unwrap_or(0);
     log!("people: weapons given {given}, owned {owned}/{}", WEAPONS.len());
-    format!("{owned}/{} weapons, ammo full", WEAPONS.len())
+    tr("{owned}/{total} weapons, ammo full").replacen("{owned}", &owned.to_string(), 1).replacen("{total}", &WEAPONS.len().to_string(), 1)
 }
 
 pub const NEAR_ACTIONS: [&str; 8] = ["Freeze", "Invincible", "Flee", "Calm", "Angry", "Release", "Take clothes off", "Put clothes back"];
@@ -1078,7 +1078,7 @@ pub fn act_on_nearby(g: &Game) -> String {
     })
     .unwrap_or(0);
     log!("people: {} on {n} nearby", NEAR_ACTIONS[act]);
-    format!("{}: {n} people within {NEAR_RADIUS:.0} m", NEAR_ACTIONS[act])
+    tr("{action}: {n} people within {r} m").replacen("{action}", tr(NEAR_ACTIONS[act]), 1).replacen("{n}", &n.to_string(), 1).replacen("{r}", &format!("{NEAR_RADIUS:.0}"), 1)
 }
 
 fn clothes_nearby(g: &Game, peds: Vec<u64>, off: bool) -> String {
@@ -1100,7 +1100,11 @@ fn clothes_nearby(g: &Game, peds: Vec<u64>, off: bool) -> String {
         n += k;
     }
     log!("people: clothes {} {n} pieces, {who} people", if off { "off" } else { "on" });
-    format!("{n} pieces {} on {who} people within {NEAR_RADIUS:.0} m", if off { "off" } else { "back" })
+    if off {
+        tr("{n} pieces off on {who} people within {r} m").replacen("{n}", &n.to_string(), 1).replacen("{who}", &who.to_string(), 1).replacen("{r}", &format!("{NEAR_RADIUS:.0}"), 1)
+    } else {
+        tr("{n} pieces back on {who} people within {r} m").replacen("{n}", &n.to_string(), 1).replacen("{who}", &who.to_string(), 1).replacen("{r}", &format!("{NEAR_RADIUS:.0}"), 1)
+    }
 }
 
 pub fn nearby_state(g: &Game, r: f32) -> String {
@@ -1388,10 +1392,10 @@ pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
     let name = name_of(g, model);
     let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
     if is_story(g, model) && peds_near(g, me, p, 300.0).into_iter().filter(|&e| read::<u64>(ptr(e + 0x20) + 0x60).is_some_and(|k| is_story(g, k))).count() >= STORY_MAX {
-        return format!("{STORY_MAX} story characters around already (they are heavy)");
+        return tr("{max} story characters around already (they are heavy)").replacen("{max}", &STORY_MAX.to_string(), 1);
     }
     if !valid_ped(model) {
-        return format!("{name} is not a valid person here");
+        return format!("{name}: {}", tr("not a valid person here"));
     }
     let fw = read::<[f32; 2]>(me + 0x50).unwrap_or([0.0, 1.0]);
     let (x, y) = (p[0] + fw[0] * 3.0, p[1] + fw[1] * 3.0);
@@ -1402,11 +1406,11 @@ pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
         native(SET_PED_KEEP_TASK, &[ped[0], ped[1], 1]);
         let_go(ped);
     };
-    let Some((ped, _)) = create(g, model, [x, y, z], heading, setup) else { return format!("{name}: spawn failed") };
+    let Some((ped, _)) = create(g, model, [x, y, z], heading, setup) else { return tr("{name}: spawn failed").replacen("{name}", &name, 1) };
     *LAST.lock().unwrap() = Some(ped);
     let dressed = outfit != 0 && crate::outfit::wear_hash(g, ped, outfit);
     log!("people: copy of {name} {ped:x?}, outfit {outfit:08x} {dressed}");
-    if outfit == 0 || dressed { format!("{name} copied") } else { format!("{name} copied (outfit not applied)") }
+    if outfit == 0 || dressed { tr("{name} copied").replacen("{name}", &name, 1) } else { tr("{name} copied (outfit not applied)").replacen("{name}", &name, 1) }
 }
 
 pub fn copy_nearest(g: &Game) -> String {

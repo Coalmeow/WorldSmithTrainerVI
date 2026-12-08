@@ -119,7 +119,7 @@ pub fn refresh(g: &Game) {
         }
     }
     let bank: i64 = bank_stacks(&all).iter().map(|x| x.1).sum();
-    *BALANCES.lock().unwrap() = format!("cash ${} / ${}, bank ${bank}", cash[0], cash[1]);
+    *BALANCES.lock().unwrap() = tr("cash ${a} / ${b}, bank ${bank}").replacen("{a}", &cash[0].to_string(), 1).replacen("{b}", &cash[1].to_string(), 1).replacen("{bank}", &bank.to_string(), 1);
 }
 
 pub fn empty_bank(g: &Game) -> String {

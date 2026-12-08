@@ -266,7 +266,7 @@ pub fn step(k: usize, fwd: bool) -> String {
         sh.kind = t;
     }
     S.lock().unwrap().want = Some((ch, sh));
-    format!("{} (Apply to change the body)", label(k))
+    format!("{} ({})", label(k), tr("Apply to change the body"))
 }
 
 fn steps(g: &[(u32, u32, u32)]) -> [usize; 3] {

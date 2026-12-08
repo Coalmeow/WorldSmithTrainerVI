@@ -510,11 +510,11 @@ pub fn make_active(g: &Game, ped: u64, veh: u64) -> Result<String, String> {
         Some(old) => {
             let old_serial = read::<u32>(old.ptr + 0x5c).ok_or(tr("active car unreadable"))?;
             if serial == old_serial {
-                return Ok(format!("{name} is already your active car"));
+                return Ok(tr("{name} is already your active car").replacen("{name}", &name, 1));
             }
             let (garage, spot) = free_spot(&all).ok_or(tr("no free garage spot for the old active car"))?;
             move_car(g, ped, old.ptr, garage.item, spot, garage.property)?;
-            parked = format!("; the old one is parked at spot {spot} of garage {:08x}", garage.property);
+            parked = tr("; the old one is parked at spot {spot} of garage {garage}").replacen("{spot}", &spot.to_string(), 1).replacen("{garage}", &format!("{:08x}", garage.property), 1);
             (old.parent, old.slot, Some(old_serial))
         }
         None => {
@@ -538,7 +538,8 @@ pub fn make_active(g: &Game, ped: u64, veh: u64) -> Result<String, String> {
     legitimize(g, veh, item);
     attach_marker(g, owner, veh);
     let gone = old_serial.map_or(0, |s| send_away(g, s, veh));
-    Ok(format!("{name} is your active car (record {key:08x}, {gone} old car(s) sent away){parked}"))
+    let text = tr("{name} is your active car (record {key}, {gone} old car(s) sent away){parked}");
+    Ok(text.replacen("{name}", &name, 1).replacen("{key}", &format!("{key:08x}"), 1).replacen("{gone}", &gone.to_string(), 1).replacen("{parked}", &parked, 1))
 }
 
 pub(crate) const PERSONAL_STORAGE: u32 = 0x9d96_6c16;
@@ -627,7 +628,8 @@ pub fn call_car(g: &Game, ped: u64, root: u64) -> Result<String, String> {
     let veh = vehicle_of_handle(g, at, h).ok_or(tr("the new car was not found"))?;
     let gone = make_item_active(g, ped, root, veh)?;
     crate::log!("garage: called {name} {veh:#x} (serial {serial:08x}, record {key:08x}), {gone} old car(s) sent away");
-    Ok(format!("{name} is here and is your active car{}", if gone > 0 { "; the old one went back to the garage" } else { "" }))
+    let text = if gone > 0 { tr("{name} is here and is your active car; the old one went back to the garage") } else { tr("{name} is here and is your active car") };
+    Ok(text.replacen("{name}", &name, 1))
 }
 
 pub fn make_item_active(g: &Game, ped: u64, root: u64, veh: u64) -> Result<usize, String> {

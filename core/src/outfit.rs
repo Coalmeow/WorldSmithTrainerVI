@@ -118,20 +118,21 @@ fn put_on(g: &Game, ped: [u64; 2], id: u64, flags: u64, cells: impl FnOnce(u32) 
 }
 
 pub fn next_outfit(g: &Game) -> String {
-    let Some((e, ped, player)) = target(g, false) else { return "nobody".into() };
+    let Some((e, ped, player)) = target(g, false) else { return tr("nobody").into() };
     if player {
         return tr("outfits: spawn a person or stand within 3 m of one (yours come from the wardrobe)").into();
     }
     let list = outfits(g, model_of(e));
     if list.len() < 2 {
-        return format!("{}: {} outfit(s), nothing to change", label(g, e, false), list.len());
+        return tr("{who}: {n} outfit(s), nothing to change").replacen("{who}", &label(g, e, false), 1).replacen("{n}", &list.len().to_string(), 1);
     }
     let now = crate::scriptthread::call(move || native(GET_EQUIPPED_OUTFIT_FOR_PED, &ped).map_or(0, |r| r[0] as u32)).unwrap_or(0);
     let i = list.iter().position(|&o| o == now).map_or(0, |i| (i + 1) % list.len());
     let o = u64::from(list[i]);
     OFF.lock().unwrap().retain(|x| x.0 != ped);
     let ok = put_on(g, ped, REQUEST_OUTFIT_FROM_PED, 0, move |t| vec![ped[0], ped[1], o, 0, u64::from(t)]);
-    format!("{}: outfit {}/{}{}", label(g, e, false), i + 1, list.len(), if ok { "" } else { " (not applied)" })
+    let text = if ok { tr("{who}: outfit {i} of {n}") } else { tr("{who}: outfit {i} of {n} (not applied)") };
+    text.replacen("{who}", &label(g, e, false), 1).replacen("{i}", &(i + 1).to_string(), 1).replacen("{n}", &list.len().to_string(), 1)
 }
 
 const COLLECTION_TASK: u64 = 0xAF22_FD63_D109_E336;
@@ -530,22 +531,22 @@ pub fn wear_outfit(g: &Game, ped: [u64; 2], model: u64, nth: usize) {
 }
 
 pub fn remove_piece(g: &Game) -> String {
-    let Some((e, ped, player)) = target(g, false) else { return "nobody".into() };
+    let Some((e, ped, player)) = target(g, false) else { return tr("nobody").into() };
     if player {
         return nobody().into();
     }
     let who = label(g, e, false);
     if !crate::people::adult(g, model_of(e)) {
-        return format!("{who}: not for this model");
+        return format!("{who}: {}", tr("not for this model"));
     }
     let worn = garments(g, e);
-    let Some(&(kit, var)) = worn.last() else { return format!("{who}: no clothes left") };
+    let Some(&(kit, var)) = worn.last() else { return format!("{who}: {}", tr("no clothes left")) };
     let skin = skin_layers(g, e);
     take_off(ped, kit);
     crate::nap(std::time::Duration::from_millis(300));
     refill(g, e, ped, &skin);
     OFF.lock().unwrap().push((ped, kit, var));
-    format!("{who}: {} pieces left", worn.len() - 1)
+    format!("{who}: {}", tr("{n} pieces left").replacen("{n}", &(worn.len() - 1).to_string(), 1))
 }
 
 fn nobody() -> &'static str {
@@ -561,7 +562,7 @@ fn dress(g: &Game, ped: [u64; 2], kits: &[(u32, u32)]) -> usize {
 }
 
 pub fn put_back(g: &Game) -> String {
-    let Some((e, ped, player)) = target(g, false) else { return "nobody".into() };
+    let Some((e, ped, player)) = target(g, false) else { return tr("nobody").into() };
     if player {
         return nobody().into();
     }
@@ -572,7 +573,7 @@ pub fn put_back(g: &Game) -> String {
         mine.into_iter().map(|x| (x.1, x.2)).collect()
     };
     let n = dress(g, ped, &mine);
-    format!("{}: {n}/{} pieces back on", label(g, e, false), mine.len())
+    format!("{}: {}", label(g, e, false), tr("{n}/{total} pieces back on").replacen("{n}", &n.to_string(), 1).replacen("{total}", &mine.len().to_string(), 1))
 }
 
 fn my_file() -> Option<std::path::PathBuf> {
@@ -671,7 +672,7 @@ pub fn toggle(g: &Game) -> String {
         if let Some(p) = my_file() {
             let _ = std::fs::remove_file(p);
         }
-        return format!("your clothes: {n}/{} pieces back on", off.len());
+        return tr("your clothes: {n}/{total} pieces back on").replacen("{n}", &n.to_string(), 1).replacen("{total}", &off.len().to_string(), 1);
     }
     note_worn(g);
     if let Some(p) = pre_file() {
@@ -758,7 +759,7 @@ pub fn toggle_guards(g: &Game) -> String {
             n += dress_back(g, h);
         }
     }
-    format!("{}: {n} {} {}", tr("bodyguards"), tr("pieces"), if bare { tr("off") } else { tr("back on") })
+    (if bare { tr("bodyguards: {n} pieces off") } else { tr("bodyguards: {n} pieces back on") }).replacen("{n}", &n.to_string(), 1)
 }
 
 pub fn new_guard(g: &Game, h: [u64; 2]) {

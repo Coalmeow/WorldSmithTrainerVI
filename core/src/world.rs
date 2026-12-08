@@ -52,7 +52,7 @@ pub fn kill_near(g: &Game) -> String {
     })
     .unwrap_or(0);
     log!("world: killed {n} within {KILL_RADIUS} m");
-    format!("{n} people down within {KILL_RADIUS:.0} m")
+    tr("{n} people down within {r} m").replacen("{n}", &n.to_string(), 1).replacen("{r}", &format!("{KILL_RADIUS:.0}"), 1)
 }
 
 const NUKE_MIN: f32 = 150.0;
