@@ -103,6 +103,7 @@ extern "system" fn on_tick() {
                 }
                 crate::toggles::tick();
                 crate::padmenu::frame();
+                crate::speed::frame();
                 crate::character::tick();
             }
             run_affine();

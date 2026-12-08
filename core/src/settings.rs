@@ -11,7 +11,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_first_person={:x}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\ngraphics={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_fp_combo={:x}\npad_act_combo={:x}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -20,20 +20,31 @@ fn current() -> String {
         b(&crate::player::STAMINA),
         b(&crate::wanted::NEVER),
         crate::menu::CORNER.load(Ordering::Relaxed),
-        crate::toggles::FLY_SPEED.load(Ordering::Relaxed),
         crate::people::GUARD_COUNT.load(Ordering::Relaxed),
         crate::jiggle::LEVEL[0].load(Ordering::Relaxed),
         crate::jiggle::LEVEL[1].load(Ordering::Relaxed),
         crate::menu::KEY_OPEN.load(Ordering::Relaxed),
         crate::menu::KEY_ACT.load(Ordering::Relaxed),
         crate::toggles::VIGNETTE.load(Ordering::Relaxed),
+        (0..crate::toggles::GRAPHICS.len()).map(|k| crate::toggles::graphics_pct(k).to_string()).collect::<Vec<_>>().join(","),
         crate::lang::code(),
         crate::hotkey::KEY_FP.load(Ordering::Relaxed),
         crate::hotkey::PAD_FP.load(Ordering::Relaxed),
-    ) + &format!("weather={}\n", crate::toggles::weather_key())
+        crate::hotkey::PAD_ACT.load(Ordering::Relaxed),
+    ) +&format!("weather={}\nfov={}\n", crate::toggles::weather_key(), crate::fov::percent())
         + &reputation()
         + &crate::positions::to_settings()
         + &crate::people::saved_to_settings()
+        + &crate::values::to_settings()
+        + &crate::shape::to_settings()
+        + &crate::menu::page_to_settings()
+        + &crate::menu::names_to_settings()
+        + &crate::weapons::to_settings()
+        + &crate::custom::to_settings()
+        + &crate::vehicle::to_settings()
+        + &crate::music::to_settings()
+        + &crate::flycar::to_settings()
+        + &crate::sky::to_settings()
 }
 
 fn reputation() -> String {
@@ -76,6 +87,9 @@ pub fn load(g: &Game) {
     let old_bond = bits >> crate::toggles::BOND & 1 == 1;
     crate::toggles::set_bits(bits & !(1 << crate::toggles::BOND));
     crate::toggles::set_vignette(get("vignette").and_then(|v| v.parse().ok()).unwrap_or(usize::from(bits >> crate::toggles::VIGNETTE_BIT & 1 == 1)));
+    for (k, p) in get("graphics").unwrap_or("").split(',').enumerate().take(crate::toggles::GRAPHICS.len()) {
+        crate::toggles::set_graphics(k, p.trim().parse().unwrap_or(100));
+    }
     if let Some(k) = get("guards").and_then(|v| v.parse::<usize>().ok()) {
         crate::people::GUARD_COUNT.store(k % crate::people::GUARD_SIZES.len(), Ordering::Relaxed);
     }
@@ -95,8 +109,23 @@ pub fn load(g: &Game) {
         crate::toggles::set_level(k, get(key).and_then(|v| v.parse().ok()).unwrap_or(0));
     }
     crate::toggles::weather_from_key(get("weather").unwrap_or(""));
-    crate::toggles::FLY_SPEED.store(get("fly_speed").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1) % crate::toggles::FLY.len() as u32, Ordering::Relaxed);
-    for (p, key) in ["body_physics", "body_physics2"].into_iter().enumerate() {
+    crate::fov::set(g.base, crate::fov::pick_of(get("fov").and_then(|v| v.parse().ok()).unwrap_or(100)));
+    crate::values::from_settings(g, &text);
+    if get("value.fly").is_none()
+        && let Some(k) = get("fly_speed").and_then(|v| v.parse::<usize>().ok())
+    {
+        crate::toggles::FLY_MPS.put([4.0, 12.0, 35.0, 90.0][k % 4]);
+    }
+    crate::menu::page_from_settings(get("menu_page"));
+    crate::menu::names_from_settings(&text);
+    crate::weapons::from_settings(&text);
+    crate::custom::from_settings(&text);
+    crate::vehicle::from_settings(&text);
+    crate::music::from_settings(&text);
+    crate::flycar::from_settings(&text);
+    crate::sky::from_settings(&text);
+    crate::shape::from_settings(g, &text);
+    for (p, key) in ["body_physics", "body_physics2"].into_iter().enumerate().filter(|_| get("value.jiggle_chest").is_none()) {
         crate::jiggle::set(g, p, get(key).and_then(|v| v.parse::<usize>().ok()).filter(|&k| k < crate::jiggle::NAMES.len()).unwrap_or(2));
     }
     crate::positions::from_settings(&|k| get(k).map(str::to_string));
@@ -114,7 +143,10 @@ pub fn load(g: &Game) {
     if let Some(k) = get("key_fp").and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|&v| v < 0xff) {
         crate::hotkey::KEY_FP.store(k, Ordering::Relaxed);
     }
-    if let Some(p) = get("pad_first_person").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::PAD_CHOICES.iter().any(|c| c.0 == *p)) {
+    if let Some(p) = get("pad_act_combo").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::PAD_CHOICES.iter().any(|c| c.0 == *p)) {
+        crate::hotkey::PAD_ACT.store(p, Ordering::Relaxed);
+    }
+    if let Some(p) = get("pad_fp_combo").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::PAD_CHOICES.iter().any(|c| c.0 == *p)) {
         crate::hotkey::PAD_FP.store(p, Ordering::Relaxed);
     }
     crate::menu::CORNER.store(get("menu_corner").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) % 4, Ordering::Relaxed);
@@ -137,11 +169,17 @@ pub fn load(g: &Game) {
 pub fn reset_all(g: &Game) -> String {
     use crate::{car, character, esp, outfit, people, player, toggles, wanted};
     toggles::set_bits(0);
+    crate::weapons::reset();
+    crate::vehicle::reset(g);
+    crate::sky::reset(g);
+    crate::music::reset();
+    crate::flycar::reset();
     for k in 0..2 {
         toggles::set_level(k, 0);
     }
     toggles::set_vignette(0);
-    toggles::FLY_SPEED.store(1, Ordering::Relaxed);
+    (0..toggles::GRAPHICS.len()).for_each(|k| toggles::set_graphics(k, 100));
+    toggles::FLY_MPS.put(crate::values::BUILTIN[crate::values::FLY].default);
     if toggles::WEATHER.swap(0, Ordering::Relaxed) != 0 {
         toggles::set_weather(0);
     }
@@ -177,8 +215,9 @@ pub fn reset_all(g: &Game) -> String {
     crate::jiggle::set(g, 0, 2);
     crate::jiggle::set(g, 1, 2);
     crate::body::reset();
+    crate::shape::reset(g);
     esp::MODE.store(0, Ordering::Relaxed);
-    esp::RANGE.store(1, Ordering::Relaxed);
+    esp::RANGE.put(crate::values::BUILTIN[crate::values::ESP_RANGE].default);
     save();
     crate::log!("settings: everything reset");
     tr("Everything reset to the game's defaults").into()

@@ -54,11 +54,13 @@ enum Key {
     Bksp,
     Char(char),
     Jump(i32),
+    Rename,
 }
 
 static KEYS: Mutex<std::collections::VecDeque<Key>> = Mutex::new(std::collections::VecDeque::new());
 static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ENTRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
@@ -69,6 +71,18 @@ fn nav(vk: u16) -> Option<usize> {
 }
 
 fn key_of(vk: u16, typing: bool) -> Option<Key> {
+    if typing && ENTRY.load(Ordering::Relaxed) {
+        let shift = crate::pressed(0x10);
+        match vk {
+            0x60..=0x69 => return Some(Key::Char((b'0' + (vk - 0x60) as u8) as char)),
+            0x6e | 0xbe => return Some(Key::Char('.')),
+            0xbc => return Some(Key::Char(',')),
+            0x6d => return Some(Key::Char('-')),
+            0xbd => return Some(Key::Char(if shift { '_' } else { '-' })),
+            0x41..=0x5a if shift => return Some(Key::Char(vk as u8 as char)),
+            _ => {}
+        }
+    }
     if typing {
         match vk {
             0x08 => return Some(Key::Bksp),
@@ -84,6 +98,7 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
         0x22 => Some(Key::Jump(10)),
         0x24 => Some(Key::Jump(i32::MIN)),
         0x23 => Some(Key::Jump(i32::MAX)),
+        0x71 if !typing && KEY_OPEN.load(Ordering::Relaxed) != 0x71 && KEY_ACT.load(Ordering::Relaxed) != 0x71 => Some(Key::Rename),
         _ => nav(vk).map(Key::Move),
     }
 }
@@ -122,6 +137,9 @@ pub(crate) enum Kind {
     Building,
     Vehicle,
     Person,
+    Wardrobe,
+    Look,
+    Weapon,
 }
 
 struct Entry {
@@ -129,6 +147,12 @@ struct Entry {
     hash: u64,
     size: f32,
     path: Vec<String>,
+}
+
+impl Entry {
+    fn clone_entry(&self) -> Entry {
+        Entry { name: self.name.clone(), hash: self.hash, size: self.size, path: self.path.clone() }
+    }
 }
 
 #[derive(Clone)]
@@ -144,6 +168,8 @@ enum Row {
     Search,
     Slot(usize),
     Saved(usize),
+    Num(usize),
+    Fine(usize),
 }
 
 const SYNONYMS: [(&str, &[&str]); 21] = [
@@ -235,38 +261,60 @@ fn jump(sel: usize, n: usize, d: i32) -> usize {
 const TOGGLE: usize = 100;
 
 const SUB: usize = 900;
+const NUMBER: usize = 800;
+const ALL_VALUES: usize = 29;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 25] = [
-    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 17, 2, 10, 3, 40, 4, 11]),
-    ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, SUB + 18, SUB + 19, SUB + 20]),
-    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41]),
+const SECTIONS: [(&str, &str, &[usize]); 41] = [
+    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 29, 51, TOGGLE + 16, SUB + 27]),
+    ("Weapons", "Pick any weapon, give all, ammo, bullets, weapons anywhere, carry all, no spread, loadout, care", &[190, 49, 27, TOGGLE, 199, SUB + 13, TOGGLE + 24, 192, 191, 197, 198, 200, 194, 195, SUB + 32]),
+    ("Vehicles", "My vehicles, customise, tuning, looks, controls; spawn, air spawn, get in, bring, lock, remove", &[SUB + 14, 202, SUB + 15, SUB + 16, SUB + 17, 2, 203, 10, 204, 3, 40, 4, 11, SUB + 34, SUB + 33]),
+    ("Character & body", "Switch character, play as someone else or an animal, your clothes, body, dances and emotes", &[76, 77, 242, SUB + 18, SUB + 19, SUB + 20, 181]),
+    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby, NPCs near me", &[64, 45, 46, 44, 88, 89, 63, SUB + 39, 54, 235, SUB + 37]),
+    ("World", "ESP, weather and its effects, time, clock and date, slow motion, traffic and people, spawn props, interiors, minigame maps, riot, anyone can die, NPCs hostile and armed, chaos", &[55, 41, TOGGLE + 22, SUB + 35, 31, TOGGLE + 15, SUB + 36, SUB + 25, SUB + 21, SUB + 22, 230, 231, TOGGLE + 40, TOGGLE + 41, 236, SUB + 38, SUB + 28]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, into the nearest train, go back, 10 saved positions", &[9, 53, 74, 5, 6, 247, 248, 7]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
-    ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27]),
-    ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43]),
-    ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
+    ("Story", "Skip mission, skip checkpoint, auto-skip on fail, skip cutscenes, skip intro movies, fast-forward the opening", &[232, 62, TOGGLE + 28, TOGGLE + 27, 245, 246]),
+    ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, position and FPS, see-through me, no black bars, vignette off or a colour", &[TOGGLE + 29, 144, 145, TOGGLE + 35, 180, TOGGLE + 36, 161, 244, TOGGLE + 33, 146, TOGGLE + 42, SUB + 26]),
+    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, NUMBER + crate::values::MENU_SPEED, SUB + 24, 80, 91, SUB + ALL_VALUES]),
     ("Damage proofs", "Bullets, fire, blasts, staggers, falls", &[TOGGLE + 19, TOGGLE + 20, TOGGLE + 4, TOGGLE + 18, TOGGLE + 2]),
-    ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
-    ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
-    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7]),
-    ("Vehicle looks", "Clean or filthy, random looks, paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, 15, 18, 16, 17, 12]),
-    ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, TOGGLE + 31]),
+    ("Bullets", "Fire, explosive and nuke bullets, teleport gun, fun guns", &[TOGGLE + 37, TOGGLE + 10, 193, 196, 201]),
+    ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, 22, 34, 20, 21, 32, 72, 208, 209]),
+    ("Vehicle tuning", "Repair, flip, boost, refuel, fuel, invincible, auto-repair, no dents or fires, tyres, nitrous", &[30, 36, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, 207, 205, TOGGLE + 7]),
+    ("Vehicle looks", "Clean or filthy, neon, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 206, 18, 16, 17, 12]),
+    ("Controls", "Engine, lights, doors, hazard lights, speedometer, flying car", &[67, 68, 69, 70, TOGGLE + 31, 219]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself", &[81, 82, 78]),
-    ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59]),
-    ("Body", "Chest and butt jiggle, muscle, weight, body type, apply", &[83, 84, 95, 94, 96, 97]),
-    ("Traffic", "Remove people, remove traffic, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, TOGGLE + 34, 73, 75]),
+    ("Clothes", "Your outfits, wardrobe, appearance and saved looks; take off / put back; the nearby person's outfit and pieces", &[160, 173, 175, 170, 243, 171, 172, 60, 90, 174, 57, 58, 59]),
+    ("Body", "Body shape, chest and butt jiggle, the game's fitness levels", &[183, 83, 84, SUB + 30, SUB + 31]),
+    ("Traffic", "Remove people, remove traffic, no trains, boats or random police, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, 223, 224, 225, TOGGLE + 34, 73, 75]),
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
-    ("Keys", "Rebind the menu keys", &[92, 93, 99]),
+    ("Keys", "Rebind the menu keys", &[92, 93, 99, 8]),
+    ("Game speed", "Slow motion, stop time, reset; the speed itself is in World values", &[148, 149, 150]),
+    ("Graphics", "Vignette, depth of field, motion blur, colour filter, white balance, chromatic aberration, tint", &[TOGGLE + 43, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
+    ("Player values", "Noclip and fly speed, to the hundredth", &[NUMBER + crate::values::FLY]),
+    ("World values", "ESP range, game speed, how long a game hour lasts, rain and wind, hostile NPCs, anyone can die, chaos", &[NUMBER + crate::values::ESP_RANGE, NUMBER + crate::values::GAME_SPEED, NUMBER + crate::values::SKY + 2, NUMBER + crate::values::SKY + 6, NUMBER + crate::values::SKY + 7, NUMBER + crate::values::HOSTILE, NUMBER + crate::values::HOSTILE + 1, NUMBER + crate::values::HOSTILE + 2, NUMBER + crate::values::CHAOS, NUMBER + crate::values::CHAOS + 1, NUMBER + crate::values::CHAOS + 2, NUMBER + crate::values::CHAOS + 3]),
+    ("All values", "Every section's numbers, page by page", &[SUB + 27, SUB + 32, SUB + 33, SUB + 37, SUB + 28, SUB + 31]),
+    ("Fitness levels", "The game's own weight, muscle and body type levels, dressed as waking up does", &[95, 94, 96, 97]),
+    ("Jiggle fine tune", "Chest and butt jiggle by the number: amount, butt side to side", &[NUMBER + crate::values::JIGGLE, NUMBER + crate::values::JIGGLE + 1, NUMBER + crate::values::JIGGLE + 2]),
+    ("Weapons values", "Rounds per weapon, shot reach, nuke size and gap, fun guns gap and distance", &[NUMBER + crate::values::WEAPONS, NUMBER + crate::values::WEAPONS + 1, NUMBER + crate::values::WEAPONS + 2, NUMBER + crate::values::WEAPONS + 3, NUMBER + crate::values::WEAPONS + 4, NUMBER + crate::values::WEAPONS + 5]),
+    ("Vehicle values", "Air spawn height, the get-in reach, the nearest train reach, the music volume and the flying car", &[NUMBER + crate::values::VEHICLE, NUMBER + crate::values::VEHICLE + 1, NUMBER + crate::values::TRAIN_REACH, NUMBER + crate::values::MUSIC, NUMBER + crate::values::FLY_CAR, NUMBER + crate::values::FLY_CAR + 1, NUMBER + crate::values::FLY_CAR + 2, NUMBER + crate::values::FLY_CAR + 3, NUMBER + crate::values::FLY_CAR + 4]),
+    ("My music", "Your own music files as the vehicle radio: next, previous, shuffle, volume, on foot, folder", &[210, 211, 212, 213, 214, NUMBER + crate::values::MUSIC, 215, 216, 217, 218]),
+    ("Weather effects", "A lightning flash; rain and wind held at a strength you pick", &[222, NUMBER + crate::values::SKY + 6, NUMBER + crate::values::SKY + 7]),
+    ("Clock & date", "The clock to the minute, how long a game hour lasts, the date", &[NUMBER + crate::values::SKY, NUMBER + crate::values::SKY + 1, TOGGLE + 15, NUMBER + crate::values::SKY + 2, NUMBER + crate::values::SKY + 3, NUMBER + crate::values::SKY + 4, NUMBER + crate::values::SKY + 5, 220, 221]),
+    ("People values", "How far NPCs near me looks and how many it lists", &[NUMBER + crate::values::PEOPLE, NUMBER + crate::values::PEOPLE + 1]),
+    ("Chaos", "Random weapons for NPCs, random vehicles near you (the oldest go first), one row that removes what Chaos made", &[237, 238, 239, 240, 241, NUMBER + crate::values::CHAOS, NUMBER + crate::values::CHAOS + 1, NUMBER + crate::values::CHAOS + 2, NUMBER + crate::values::CHAOS + 3]),
+    ("Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", &[SUB + 40, 269, 234, 270, 233, 61, 48]),
+    ("Presets", "One bodyguard each: soldier, SWAT, Mandy, Vicki, both, bear, panther, attack dog, alligator", &[260, 261, 262, 263, 264, 265, 266, 267, 268]),
 ];
+const CLOTHES: usize = 19;
+const BODY: usize = 20;
+const FITNESS: usize = 30;
+const CLOCK_PAGE: usize = 36;
 
 fn parent(k: usize) -> Option<usize> {
-    SECTIONS.iter().position(|x| x.2.contains(&(SUB + k)))
+    SECTIONS.iter().enumerate().position(|(j, x)| j != ALL_VALUES && x.2.contains(&(SUB + k)))
 }
 
 fn chain(k: usize) -> Vec<usize> {
@@ -278,7 +326,11 @@ fn chain(k: usize) -> Vec<usize> {
 }
 
 fn item_row(i: usize) -> Row {
-    if i >= SUB { Row::Section(i - SUB) } else { Row::Action(i) }
+    match i {
+        SUB.. => Row::Section(i - SUB),
+        NUMBER.. => Row::Num(i - NUMBER),
+        _ => Row::Action(i),
+    }
 }
 
 const VAR_GROUPS: [&str; 4] = ["Designed looks", "Logos & decals", "Paint liveries", "Props & extras"];
@@ -296,14 +348,14 @@ fn var_group(v: &(String, u32, bool)) -> &'static str {
 }
 
 const ROOT: [&str; 100] = [
-    "Props", "Buildings", "Spawn a vehicle", "Bring nearest vehicle", "Remove last spawn", "50 m forward", "20 m up", "Saved positions", "(retired: Go to saved position)", "To map waypoint", "Get in last spawned vehicle", "Remove spawned vehicles", "Dirt colour", "Give cash (fill wallet)", "Paint (next colour)", "Paint finish (next)", "Respawn as next variant", "Respawn with next upgrade", "Unique look (next)", "Randomize looks", "Copy an owned car to a free garage", "Remove an owned car", "Make this vehicle mine", "Clear wanted level and heat", "Wanted level +1", "Never wanted",
+    "Props", "Buildings", "Spawn a vehicle", "Bring nearest vehicle", "Remove last spawn", "50 m forward", "20 m up", "Saved positions", "Prompt action on controller", "To map waypoint", "Get in last spawned vehicle", "Remove spawned vehicles", "Dirt colour", "Give cash (fill wallet)", "Paint (next colour)", "Paint finish (next)", "Respawn as next variant", "Respawn with next upgrade", "Unique look (next)", "Randomize looks", "Copy an owned car to a free garage", "Remove an owned car", "Make this vehicle mine", "Clear wanted level and heat", "Wanted level +1", "Never wanted",
     "Invincible (god mode)", "Infinite ammo", "Infinite stamina", "Heal", "Fix vehicle", "Time of day",
     "Remove tracker", "Max out upgrades", "Call a vehicle from a garage", "Fill the bank",
     "Flip upright", "Boost forward", "Refuel", "Make vehicle filthy",
     "Lock", "Weather", "Menu position", "Fly speed",
     "Spawn person", "Person", "Count", "Bodyguards", "Dismiss bodyguards", "Give weapons",
     "Relationship status", "Armor", "Suspect stars", "To mission objective", "Nearby people", "ESP", "ESP range",
-    "Outfit: next", "Clothes: remove next piece", "Clothes: put back",
+    "Nearby person: next outfit", "Nearby person: take a piece off", "Nearby person: put pieces back",
     "Take off all clothes", "Bodyguards: no clothes",
     "Skip checkpoint", "Spawn enemies",
     "Quick pick", "Jason", "Guards",
@@ -345,7 +397,7 @@ struct Menu {
     path: Vec<String>,
     sel: Vec<usize>,
     rows: Vec<Row>,
-    cats: [Vec<Entry>; 4],
+    cats: [Vec<Entry>; 7],
     slots: bool,
     status: String,
     keys: [bool; 6],
@@ -357,6 +409,32 @@ struct Menu {
     index: Vec<Found>,
     search: Option<Search>,
     saved: bool,
+    fine: Option<usize>,
+    entry: Option<Typing>,
+    trail: Vec<Option<usize>>,
+    list: Option<Vec<usize>>,
+}
+
+struct Typing {
+    title: String,
+    text: String,
+    sel: usize,
+    what: Want,
+}
+
+#[derive(Clone, Copy)]
+enum Want {
+    Num(usize),
+    Name(Named, usize, bool),
+    Shape(&'static str),
+    PropSearch,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Named {
+    Place,
+    Person,
+    Look,
 }
 
 static MENU: Mutex<Menu> = Mutex::new(Menu {
@@ -365,7 +443,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     path: Vec::new(),
     sel: Vec::new(),
     rows: Vec::new(),
-    cats: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+    cats: [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()],
     slots: false,
     status: String::new(),
     keys: [false; 6],
@@ -377,10 +455,12 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     index: Vec::new(),
     search: None,
     saved: false,
+    fine: None,
+    entry: None,
+    trail: Vec::new(),
+    list: None,
 });
 static HWND_: AtomicUsize = AtomicUsize::new(0);
-/// The picture the overlay window last had uploaded, and where: the same picture in the same place
-/// is left alone on the ticks in between (see `render_prompt`).
 static UPLOADED: Mutex<Option<(Arc<Vec<u32>>, POINT, SIZE)>> = Mutex::new(None);
 
 pub(crate) fn is_overlay(h: HWND) -> bool {
@@ -442,35 +522,198 @@ fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> 
 
 fn load_all(m: &mut Menu) {
     let no_parts = |n: &str| !["_lod", "slod", "proxy", "_shad", "decal", "gi_"].iter().any(|k| n.contains(k));
-    m.cats[0] = load("names.txt", Kind::Prop, |n, s| no_parts(n) && s > 0.05);
+    m.cats[0] = prop_catalogue().unwrap_or_else(|| load("names.txt", Kind::Prop, |n, s| no_parts(n) && s > 0.05));
     m.cats[1] = load("names2.txt", Kind::Building, |n, s| no_parts(n) && s > 0.5);
     m.cats[2] = load("vehicles.txt", Kind::Vehicle, |_, _| true);
     m.cats[3] = people();
     log!("menu: {} props, {} buildings, {} vehicles, {} people", m.cats[0].len(), m.cats[1].len(), m.cats[2].len(), m.cats[3].len());
 }
 
-const PEOPLE_GROUPS: [(&str, &str); 6] = [("cs_", "Story characters"), ("s_", "Service people"), ("a_", "Ambient"), ("g_", "Gangs"), ("cr", "Animals"), ("", "Other")];
+const PROP_GROUPS: [&str; 30] = [
+    "Animals and pets", "Barriers and roadworks", "Bathroom and medical", "Beach, camping and leisure", "Books and papers", "Boxes, crates and containers",
+    "Clothing and accessories", "Decor and art", "Doors, gates and windows", "Drinks", "Drugs and smoking", "Electronics", "Fences, walls and building parts",
+    "Food", "Furniture", "Industry and utilities", "Kitchen and tableware", "Lights", "Money and valuables", "Music", "Other", "Plants and garden",
+    "Rubbish and clutter", "Shops and displays", "Signs and posters", "Sport and games", "Street furniture", "Tools and construction", "Vehicles and parts",
+    "Weapons and ammo",
+];
+const PROP_PART: usize = 200;
 
-fn people() -> Vec<Entry> {
-    let mut v: Vec<(usize, Entry)> = crate::people::models()
-        .iter()
-        .map(|(k, n)| {
-            let (gi, rest, name) = if n == "?" {
-                (PEOPLE_GROUPS.len(), format!("{k:016x}"), format!("{k:016x}"))
-            } else {
-                let gi = PEOPLE_GROUPS.iter().position(|g| n.starts_with(g.0)).unwrap_or(PEOPLE_GROUPS.len() - 1);
-                (gi, n[PEOPLE_GROUPS[gi].0.len()..].to_string(), n.clone())
-            };
-            let letter = rest.split('_').find(|t| t.len() > 1).and_then(|t| t.chars().next()).unwrap_or('?').to_ascii_uppercase().to_string();
-            (gi, Entry { path: vec![PEOPLE_GROUPS.get(gi).map_or("Unnamed", |g| g.1).to_string(), letter, name.clone()], name, hash: *k, size: 0.0 })
+fn prop_catalogue() -> Option<Vec<Entry>> {
+    Some(prop_entries(&crate::props::data_text("prop-catalogue.tsv")?))
+}
+
+fn prop_entries(text: &str) -> Vec<Entry> {
+    let mut v: Vec<Entry> = text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut w = l.split('\t');
+            let (h, n, s, g) = (w.next()?, w.next()?, w.next()?, w.next()?);
+            Some(Entry { name: n.to_string(), hash: u64::from_str_radix(h, 16).ok()?, size: s.parse().unwrap_or(1.0), path: vec![g.to_string(), n.to_string()] })
         })
         .collect();
-    v.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
-    v.into_iter().map(|x| x.1).collect()
+    v.sort_by(|a, b| a.path.cmp(&b.path));
+    v.dedup_by(|a, b| a.hash == b.hash);
+    let mut i = 0;
+    while i < v.len() {
+        let n = v[i..].iter().take_while(|e| e.path[0] == v[i].path[0]).count();
+        if n > PROP_PART {
+            for (k, part) in v[i..i + n].chunks_mut(PROP_PART).enumerate() {
+                let token = format!("{}: {} \u{2026} {}", k + 1, part[0].name, part[part.len() - 1].name);
+                part.iter_mut().for_each(|e| e.path.insert(1, token.clone()));
+            }
+        }
+        i += n;
+    }
+    v
+}
+
+fn prop_search(v: &[Entry], text: &str) -> Vec<usize> {
+    let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
+    v.iter().enumerate().filter(|(_, e)| !words.is_empty() && words.iter().all(|w| e.name.to_lowercase().contains(w) || e.path[0].to_lowercase().contains(w))).map(|(i, _)| i).take(100).collect()
+}
+
+const PEOPLE_WORDS: [&str; 17] = ["People", "Animals", "Story characters", "Police & law", "Military", "Security", "Gangs", "Workers & staff", "Women", "Men", "Other people", "Unnamed", "Young", "Middle-aged", "Older", "Any age", "Other"];
+
+fn wardrobe_entries(look: bool, fits: &str) -> Vec<Entry> {
+    let l: Vec<_> = crate::outfit::items(look).iter().filter(|x| x.3.chars().any(|c| fits.contains(c))).collect();
+    let mut v = Vec::with_capacity(l.len());
+    let mut i = 0;
+    while i < l.len() {
+        let (cat, sub) = (l[i].1, l[i].2);
+        let n = l[i..].iter().take_while(|x| x.1 == cat && x.2 == sub).count();
+        for (k, x) in l[i..i + n].iter().enumerate() {
+            let mut path = vec![cat.to_string(), sub.to_string()];
+            if n > 300 {
+                path.push(format!("{}-{}", k / 300 * 300 + 1, (k / 300 * 300 + 300).min(n)));
+            }
+            let name = format!("{} {}", tr(sub), k + 1);
+            path.push(name.clone());
+            v.push(Entry { name, hash: u64::from(x.0), size: 0.0, path });
+        }
+        i += n;
+    }
+    v
+}
+
+fn weapon_entries(g: &Game) -> Vec<Entry> {
+    let l = crate::weapons::list(g);
+    let all = crate::weapons::variants(g);
+    let kind = |w: &crate::weapons::Weapon| crate::weapons::KINDS[w.kind].1.to_string();
+    let stock = |w: &crate::weapons::Weapon, path: Vec<String>| Entry { name: path.last().cloned().unwrap_or_default(), hash: u64::from(w.hash), size: 0.0, path };
+    let mut v = Vec::new();
+    let mut special = Vec::new();
+    for w in &l {
+        let mut mine: Vec<(String, u32, bool)> = all.iter().filter(|x| x.weapon == w.hash).map(|x| (x.label.clone().unwrap_or_default(), x.preset, x.special)).collect();
+        mine.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
+        let mut k = 0;
+        for m in mine.iter_mut().filter(|m| m.0.is_empty()) {
+            k += 1;
+            m.0 = format!("{} {k}", tr("Variant"));
+        }
+        if mine.is_empty() {
+            v.push(stock(w, vec![kind(w), w.name.clone()]));
+            continue;
+        }
+        v.push(stock(w, vec![kind(w), w.name.clone(), tr("Stock").to_string()]));
+        for (label, preset, sp) in mine {
+            let e = Entry { name: label.clone(), hash: u64::from(w.hash) | u64::from(preset) << 32, size: 0.0, path: vec![kind(w), w.name.clone(), label.clone()] };
+            if sp {
+                let name = format!("{}: {label}", w.name);
+                special.push(Entry { name: name.clone(), path: vec!["Special variants".to_string(), name], ..e.clone_entry() });
+            }
+            v.push(e);
+        }
+    }
+    v.extend(special);
+    v.extend(l.iter().map(|w| stock(w, vec!["All weapons".to_string(), w.name.clone()])));
+    v
+}
+
+fn people() -> Vec<Entry> {
+    let mut v: Vec<(usize, Vec<String>, u64)> = Vec::new();
+    for (k, n) in crate::people::models() {
+        if n.starts_with("cr") {
+            continue;
+        }
+        let t: Vec<&str> = n.split('_').collect();
+        let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
+        let (cat, sub) = match t[0] {
+            "?" => (11, None),
+            "cs" => (2, None),
+            "g" => (6, None),
+            "s" if has(&["cop", "sheriff", "swat", "trooper", "police", "coastguard", "ltf", "fib"]) => (3, None),
+            "s" if has(&["navy", "army", "marine", "soldier", "military"]) => (4, None),
+            "s" if has(&["security", "bodyguard", "bouncer", "guard"]) => (5, None),
+            "s" => (7, None),
+            "a" => (if t.get(1) == Some(&"f") { 8 } else { 9 }, Some(match t.get(2) { Some(&"y") => 12, Some(&"m") => 13, Some(&"o") => 14, _ => 15 })),
+            _ => (10, None),
+        };
+        let mut path = vec![PEOPLE_WORDS[0].to_string(), PEOPLE_WORDS[cat].to_string()];
+        path.extend(sub.map(|s| PEOPLE_WORDS[s].to_string()));
+        v.push((cat * 100 + sub.unwrap_or(0), [path, vec![person_name(n, *k)]].concat(), *k));
+    }
+    for (k, g, name) in crate::animal::all() {
+        v.push((10_000 + g, vec![PEOPLE_WORDS[1].to_string(), crate::animal::GROUPS[*g].to_string(), name.clone()], *k));
+    }
+    v.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut count: std::collections::HashMap<Vec<String>, usize> = std::collections::HashMap::new();
+    for x in &v {
+        *count.entry(x.1[..x.1.len() - 1].to_vec()).or_default() += 1;
+    }
+    v.into_iter()
+        .map(|(_, mut path, hash)| {
+            let name = path.pop().unwrap_or_default();
+            if count[&path] > 60 {
+                path.push(name.chars().next().unwrap_or('?').to_uppercase().to_string());
+            }
+            path.push(name.clone());
+            Entry { name, hash, size: 0.0, path }
+        })
+        .collect()
+}
+
+fn person_name(n: &str, k: u64) -> String {
+    if n == "?" {
+        return format!("{k:016x}");
+    }
+    let t: Vec<&str> = n.split('_').collect();
+    let cap = |w: String| {
+        let mut c = w.chars();
+        c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    };
+    if t[0] == "cs" {
+        return cap(t[1..].join(" "));
+    }
+    let skip = if matches!(t[0], "a" | "s" | "g") && t.len() > 3 { 3 } else { 0 };
+    let mut words: Vec<&str> = t[skip..].iter().copied().filter(|w| !w.is_empty() && *w != "mixed").collect();
+    if skip == 3 && words.len() > 1 && words[0].len() == 2 {
+        words.remove(0);
+    }
+    let num = words.last().and_then(|w| w.parse::<u32>().ok());
+    if num.is_some() {
+        words.pop();
+    }
+    let mut s = cap(words.join(" "));
+    if t[0] == "s" && t.get(1) == Some(&"f") {
+        s += &format!(" ({})", tr("woman"));
+    }
+    if let Some(n) = num.filter(|&n| n > 0) {
+        s += &format!(" {}", n + 1);
+    }
+    s
 }
 
 const MONEY: usize = 23;
 static MONEY_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn emote_page() -> Vec<(u64, String)> {
+    let who = if crate::emote::NEARBY.load(Ordering::Relaxed) { tr("Who does it: nearby person") } else { tr("Who does it: you") };
+    [(0, who.to_string()), (0, tr("Stop").to_string()), (0, tr("Nearby person: stop").to_string())]
+        .into_iter()
+        .chain(crate::emote::groups().into_iter().map(|(g, n)| (g as u64, format!("{}  \u{25b8}  ({n})", tr(crate::emote::GROUPS[g])))))
+        .collect()
+}
 
 fn rebuild(m: &mut Menu) {
     m.index = build_index(m);
@@ -481,6 +724,10 @@ fn rebuild(m: &mut Menu) {
         m.rows = (0..5).map(|k| Row::Pick(w, k)).collect();
         return;
     }
+    if m.fine.is_some() {
+        m.rows = (0..crate::values::FINE_ROWS).map(Row::Fine).collect();
+        return;
+    }
     if m.slots {
         m.rows = (0..crate::positions::COUNT).map(Row::Slot).collect();
         return;
@@ -489,8 +736,9 @@ fn rebuild(m: &mut Menu) {
         m.rows = (0..crate::people::SAVED_COUNT).map(Row::Saved).collect();
         return;
     }
-    if let Some((_, l)) = &m.cars {
-        m.rows = (0..l.len()).map(Row::Car).collect();
+    if let Some((t, l)) = &m.cars {
+        let paged = pages(*t).is_some();
+        m.rows = l.iter().enumerate().map(|(k, (id, _))| if paged && id >> 32 == PAGE_NUM >> 32 { Row::Num((id & 0xffff_ffff) as usize) } else { Row::Car(k) }).collect();
         return;
     }
     if let Some((_, l)) = &m.var {
@@ -512,6 +760,10 @@ fn rebuild(m: &mut Menu) {
         };
         return;
     };
+    if let Some(l) = &m.list {
+        m.rows = l.iter().map(|&i| Row::Leaf(i)).collect();
+        return;
+    }
     let entries = &m.cats[kind as usize];
     let d = m.path.len();
     let mut groups: Vec<(String, usize, usize)> = Vec::new();
@@ -532,17 +784,20 @@ fn rebuild(m: &mut Menu) {
             _ => groups.push((e.path[d].clone(), 1, i)),
         }
     }
-    m.rows = groups.into_iter().map(|(t, n, i)| if n == 1 { Row::Leaf(i) } else { Row::Group(t, n) }).chain(leaves.into_iter().map(Row::Leaf)).collect();
+    let tools: &[usize] = if kind == Kind::Prop && d == 0 { &[226, 227, 228, 229] } else { &[] };
+    m.rows = tools.iter().map(|&i| Row::Action(i)).chain(groups.into_iter().map(|(t, n, i)| if n == 1 { Row::Leaf(i) } else { Row::Group(t, n) })).chain(leaves.into_iter().map(Row::Leaf)).collect();
 }
 
-/// Path components that name a group (vehicle class, people group, "Other") are translated; model names stay as they are.
 fn group_label(t: &str) -> String {
-    VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "Unnamed"]).chain(PEOPLE_GROUPS.iter().map(|g| g.1)).find(|c| c == &t).map_or_else(|| t.to_string(), |c| tr(c).to_string())
+    VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "Unnamed", "All weapons", "Special variants"]).chain(crate::weapons::KINDS.iter().map(|k| k.1)).chain(PEOPLE_WORDS).chain(crate::animal::GROUPS).chain(PROP_GROUPS).chain(crate::outfit::WORDS).find(|c| c == &t).map_or_else(|| t.to_string(), |c| tr(c).to_string())
 }
 
 fn row_label(m: &Menu, r: &Row) -> String {
     match r {
         Row::Group(t, n) => format!("{}  \u{25b8}  ({n})", group_label(t)),
+        Row::Leaf(i) if matches!(m.at, Some(Kind::Wardrobe | Kind::Look)) => m.at.and_then(|k| m.cats[k as usize].get(*i)).map_or(String::new(), |e| {
+            if crate::outfit::is_worn(e.hash as u32) { format!("{}: on", e.name) } else { e.name.clone() }
+        }),
         Row::Leaf(i) => m.at.and_then(|k| m.cats[k as usize].get(*i)).map_or(String::new(), |e| {
             if m.at == Some(Kind::Vehicle) && crate::spawn::has_unique_variants(e.hash) { format!("{}  +", e.name) } else { e.name.clone() }
         }),
@@ -551,9 +806,24 @@ fn row_label(m: &Menu, r: &Row) -> String {
         Row::VarGroup(g, n) => format!("{}  \u{25b8}  ({n})", tr(g)),
         Row::Section(k) => format!("{}  \u{25b8}", tr(SECTIONS[*k].0)),
         Row::Search => tr("Search").into(),
-        Row::Slot(k) => crate::positions::label(*k),
-        Row::Saved(k) => crate::people::saved_label(*k),
-        Row::Car(k) => m.cars.as_ref().and_then(|c| c.1.get(*k)).map_or(String::new(), |c| c.1.clone()),
+        Row::Slot(k) => named(Named::Place, *k, crate::positions::label(*k)),
+        Row::Saved(k) => named(Named::Person, *k, crate::people::saved_label(*k)),
+        Row::Num(i) => crate::values::num(*i).map_or(String::new(), |n| format!("{}: {}", crate::values::label(&n), crate::values::shown(*i))),
+        Row::Fine(k) => crate::values::fine_label(m.fine.unwrap_or(0), *k),
+        Row::Car(k) if let Some(p) = open_pages(m) => m.cars.as_ref().and_then(|c| c.1.get(*k)).map_or(String::new(), |c| (p.label)(c.0, &c.1)),
+        Row::Car(k) => m.cars.as_ref().and_then(|c| c.1.get(*k)).map_or(String::new(), |c| {
+            match m.cars.as_ref().map(|c| c.0) {
+                Some(160) if *k >= 2 && crate::outfit::is_now(*k - 2) => format!("{}: on", c.1),
+                Some(173 | 175) if crate::outfit::is_worn(c.0 as u32) => format!("{}: on", c.1),
+                Some(172) => match *k {
+                    0 => tr("Next look").to_string(),
+                    1 => tr("Previous look").to_string(),
+                    k if crate::outfit::look_is_now(k - 2) => format!("{}: on", named(Named::Look, k - 2, crate::outfit::look_label(k - 2))),
+                    k => named(Named::Look, k - 2, crate::outfit::look_label(k - 2)),
+                },
+                _ => c.1.clone(),
+            }
+        }),
         Row::Pick(w, k) => {
             let h = *HERE.lock().unwrap();
             let (name, active) = match (*w, k.checked_sub(1)) {
@@ -575,10 +845,76 @@ fn row_label(m: &Menu, r: &Row) -> String {
             }
             t @ (105 | 106) => crate::toggles::level_label(t - 105),
             143 => crate::toggles::vignette_label(),
+            144 => crate::fov::label(),
+            145 => tr("Reset field of view").into(),
+            146 => crate::hide::label(),
+            180 => tr("Unstick me").into(),
+            181 => format!("{}  \u{25b8}", tr("Dances & emotes")),
+            190 => format!("{}  \u{25b8}", tr("Pick a weapon")),
+            191 => format!("{}: {}", tr("Carry every weapon"), if crate::weapons::CARRY.load(Ordering::Relaxed) { "on" } else { "off" }),
+            192 => format!("{}: {}", tr("No bullet spread"), if crate::weapons::NO_SPREAD.load(Ordering::Relaxed) { "on" } else { "off" }),
+            193 => format!("{}: {}", tr("Nuke bullets"), if crate::weapons::NUKE.load(Ordering::Relaxed) { "on" } else { "off" }),
+            194 => tr("Clean weapon").into(),
+            195 => format!("{}: {}", tr("No weapon wear"), if crate::weapons::NO_WEAR.load(Ordering::Relaxed) { "on" } else { "off" }),
+            196 => format!("{}: {}", tr("Teleport gun"), if crate::weapons::TELEPORT.load(Ordering::Relaxed) { "on" } else { "off" }),
+            197 => tr("Save my weapons").into(),
+            198 => format!("{} ({})", tr("Give back saved weapons"), tr("{n} saved").replacen("{n}", &crate::weapons::saved_count().to_string(), 1)),
+            199 => tr("Refill all ammo").into(),
+            200 => tr("Remove all weapons").into(),
+            201 => crate::weapons::fun_label(),
+            183 => format!("{}  \u{25b8}", tr("Body shape")),
+            202 => format!("{}  \u{25b8}", tr("Customise")),
+            203 => crate::vehicle::air_label(),
+            204 => tr("Get into the nearest vehicle").into(),
+            205 => crate::vehicle::tyres_label(),
+            206 => crate::custom::neon_label(),
+            207 => crate::vehicle::dents_label(),
+            208 => tr("Mark my vehicle on the map").into(),
+            209 => tr("Remove mark").into(),
+            k @ 210..=218 => crate::music::label(k - 210),
+            219 => crate::flycar::label(),
+            220 => crate::sky::date_label(false),
+            221 => crate::sky::date_label(true),
+            222 => tr("Lightning flash").into(),
+            226 => format!("{}  \u{25b8}", tr("Search")),
+            227 => format!("{}  \u{25b8}  ({})", tr("Recently used"), crate::props::recent().len()),
+            228 => format!("{} ({})", tr("Delete last"), tr("{n} out").replacen("{n}", &crate::props::count().to_string(), 1)),
+            229 => tr("Delete all mine").into(),
+            230 => format!("{}  \u{25b8}", tr("Interiors")),
+            231 => format!("{}  \u{25b8}", tr("Minigame maps")),
+            232 => tr("Skip mission").into(),
+            233 => tr("Heal bodyguards").into(),
+            234 => format!("{}  \u{25b8}", crate::people::guard_weapon_label()),
+            235 => format!("{}  \u{25b8}", tr("NPCs near me")),
+            242 => format!("{}  \u{25b8}", tr("Play as an animal")),
+            k @ 260..=268 => if (262..=264).contains(&k) { crate::people::GUARD_PRESETS[k - 260].0.into() } else { tr(crate::people::GUARD_PRESETS[k - 260].0).into() },
+            269 => format!("{}  \u{25b8}", tr("Pick from every model")),
+            270 => crate::people::guard_god_label(),
+            243 => tr("Own all wearable outfits").into(),
+            245 => crate::darner::label(),
+            247 => tr("Into the nearest train").into(),
+            248 => if BACKED.load(Ordering::Relaxed) { tr("Go forward again").into() } else { tr("Go back to where I was").into() },
+            246 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::FAST_OPENING]), if crate::toggles::is_on(crate::toggles::FAST_OPENING) { "on" } else { "off" }),
+            244 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::POS_FPS]), if crate::toggles::is_on(crate::toggles::POS_FPS) { "on" } else { "off" }),
+            241 => format!("{} ({})", tr("Clear chaos vehicles"), crate::world::chaos_cars()),
+            k @ 236..=240 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::HOSTILE + k - 236]), if crate::toggles::is_on(crate::toggles::HOSTILE + k - 236) { "on" } else { "off" }),
+            k @ 223..=225 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::NO_TRAINS + k - 223]), if crate::toggles::is_on(crate::toggles::NO_TRAINS + k - 223) { "on" } else { "off" }),
+            148 => crate::speed::slow_label(),
+            149 => crate::speed::stop_label(),
+            150 => tr("Reset speed").into(),
+            160 => format!("{}  \u{25b8}", tr("Outfits")),
+            170 => format!("{}  \u{25b8}", tr("Wardrobe")),
+            171 => format!("{}  \u{25b8}", tr("Appearance")),
+            172 => format!("{}  \u{25b8}", tr("Saved looks")),
+            174 => format!("{}: {}", tr("Invisible body"), if crate::outfit::invisible() { "on" } else { "off" }),
+            173 => format!("{}  \u{25b8}", tr("What you wear")),
+            175 => format!("{}  \u{25b8}", tr("Skin pieces")),
+            k @ 151..=158 => crate::toggles::graphics_label(k - 151),
+            159 => tr("Reset colours").into(),
+            161 => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::HIDE_PROMPTS]), if crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) { "on" } else { "off" }),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { tr("on") } else { tr("off") }),
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
-            43 => crate::toggles::fly_label(),
             31 => format!("{}: {}", tr(ROOT[31]), time_label()),
             12 => format!("{}: {}", tr(ROOT[12]), tr(DIRTS.get(DIRT.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |d| d.0))),
             90 => tr("Put your clothes back on").into(),
@@ -588,6 +924,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             92 => format!("{}: {}", tr(ROOT[92]), key_name(KEY_OPEN.load(Ordering::Relaxed))),
             93 => format!("{}: {}", tr(ROOT[93]), key_name(KEY_ACT.load(Ordering::Relaxed))),
             99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::pad_label(crate::hotkey::pad_choice())),
+            8 => format!("{}: {}", tr(ROOT[8]), crate::hotkey::pad_label(crate::hotkey::act_choice())),
             85 => match crate::wallet::BALANCES.lock().unwrap().as_str() {
                 "" => format!("{}: {}", tr(ROOT[85]), tr("reading...")),
                 b => format!("{}: {b}", tr(ROOT[85])),
@@ -608,7 +945,6 @@ fn row_label(m: &Menu, r: &Row) -> String {
             55 => crate::esp::label(),
             60 => format!("{}: {}", tr(ROOT[60]), if crate::outfit::active() { tr("on") } else { tr("off") }),
             61 => format!("{}: {}", tr(ROOT[61]), if crate::outfit::guards_bare() { tr("on") } else { tr("off") }),
-            56 => crate::esp::range_label(),
             42 => format!("{}: {}", tr("Menu"), tr(CORNERS[CORNER.load(Ordering::Relaxed) % 4])),
             98 => format!("{}: {}", tr(ROOT[98]), crate::lang::name()),
             9 if !HERE.lock().unwrap().waypoint => format!("{} {}", tr(ROOT[9]), tr("(none set)")),
@@ -656,11 +992,16 @@ pub(crate) fn spawn_unique(g: &Game, name: &str, hash: u64, size: f32, set: &str
 
 pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32) -> String {
     let Some((_, p, f)) = me(g) else { return tr("no player").into() };
-    let Some(model) = crate::spawn::model_by_hash(g, hash) else { return tr("{name}: not in this build").replacen("{name}", name, 1) };
+    let Some(model) = crate::spawn::model_by_hash(g, hash) else {
+        if kind == Kind::Prop {
+            return tr("{name}: not loaded around here; try near where the game uses it").replacen("{name}", name, 1);
+        }
+        return tr("{name}: not in this build").replacen("{name}", name, 1);
+    };
     let ahead = match kind {
         Kind::Prop => 1.5 + size / 2.0,
         Kind::Building => 6.0 + size / 2.0,
-        Kind::Vehicle | Kind::Person => 2.5 + size / 2.0,
+        Kind::Vehicle | Kind::Person | Kind::Wardrobe | Kind::Look | Kind::Weapon => 2.5 + size / 2.0,
     };
     let centre = [p[0] + f[0] * ahead, p[1] + f[1] * ahead];
     if kind == Kind::Vehicle {
@@ -670,6 +1011,9 @@ pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32
         if let Some(v) = crate::spawn::spawn_vehicle_real(g, model, at, dir) {
             crate::nap(std::time::Duration::from_millis(1500));
             crate::spawn::vehicle_to_world(g, v, at, dir);
+            if crate::vehicle::air_start(g, v, model) {
+                return tr("spawned {name} in the air").replacen("{name}", name, 1);
+            }
             return tr("spawned {name} (drivable)").replacen("{name}", name, 1);
         }
     }
@@ -677,6 +1021,13 @@ pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32
     match crate::spawn::spawn_centered(g, model, centre, p[2] - 1.0, dir) {
         Some(o) => {
             crate::props::remember(o);
+            if kind == Kind::Prop {
+                crate::props::used(hash);
+                let n = crate::props::count();
+                if n > 50 {
+                    return tr("spawned {name}; {n} props of yours are out: many slow the game (Delete all mine)").replacen("{name}", name, 1).replacen("{n}", &n.to_string(), 1);
+                }
+            }
             if kind == Kind::Vehicle { tr("spawned {name} (static: the real spawn failed)").replacen("{name}", name, 1) } else { tr("spawned {name}").replacen("{name}", name, 1) }
         }
         None => tr("{name}: spawn failed (see log)").replacen("{name}", name, 1),
@@ -712,6 +1063,56 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
     match i {
         t @ (105 | 106) => crate::toggles::cycle_level(t - 105),
         143 => crate::toggles::step_vignette(true),
+        144 => crate::fov::step(g.base, true),
+        145 => crate::fov::reset(),
+        146 => crate::hide::toggle(),
+        180 => crate::unstick::run(),
+        191 => crate::weapons::toggle_carry(g),
+        203 => crate::vehicle::toggle_air(),
+        204 => crate::vehicle::get_in(g),
+        205 => crate::vehicle::toggle_tyres(g),
+        206 => crate::custom::toggle_neon(g),
+        207 => crate::vehicle::toggle_dents(g),
+        208 => crate::vehicle::mark(g),
+        209 => crate::vehicle::unmark(),
+        k @ 210..=218 => crate::music::run(k - 210),
+        219 => crate::flycar::toggle(),
+        220 => crate::sky::set_date(),
+        221 => crate::sky::old_date(),
+        222 => crate::sky::lightning(),
+        228 => crate::props::delete_last(),
+        229 => crate::props::delete_all(),
+        232 => crate::mission::skip_mission(g),
+        233 => crate::people::heal_guards(),
+        241 => crate::world::clear_chaos(g),
+        243 => crate::owned::own_all(g),
+        k @ 260..=268 => crate::people::preset_squad(g, k - 260),
+        270 => crate::people::toggle_guard_god(),
+        245 => crate::darner::next(),
+        247 => crate::vehicle::into_train(g),
+        248 => go_back(g),
+        246 if !crate::mission::opening_ok() => format!("{}: {}", tr(crate::toggles::NAMES[crate::toggles::FAST_OPENING]), tr("this game version's code is not the one expected")),
+        246 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::FAST_OPENING]), if crate::toggles::toggle(crate::toggles::FAST_OPENING) { tr("on") } else { tr("off") }),
+        244 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::POS_FPS]), if crate::toggles::toggle(crate::toggles::POS_FPS) { tr("on") } else { tr("off") }),
+        k @ 236..=240 => chaos_switch(crate::toggles::HOSTILE + k - 236),
+        k @ 223..=225 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::NO_TRAINS + k - 223]), if crate::toggles::toggle(crate::toggles::NO_TRAINS + k - 223) { tr("on") } else { tr("off") }),
+        192 => crate::weapons::toggle_spread(g),
+        193 => crate::weapons::toggle_nuke(),
+        194 => crate::weapons::clean(),
+        195 => crate::weapons::toggle_wear(),
+        196 => crate::weapons::toggle_teleport(),
+        197 => crate::weapons::save(g),
+        198 => crate::weapons::restore(g),
+        199 => crate::weapons::refill(g),
+        200 => crate::weapons::remove_all(g),
+        201 => crate::weapons::step_fun(true),
+        148 => crate::speed::slow_motion(),
+        149 => crate::speed::stop(),
+        150 => crate::speed::reset(),
+        174 => crate::outfit::toggle_invisible(g),
+        k @ 151..=158 => crate::toggles::step_graphics(k - 151, true),
+        159 => crate::toggles::reset_graphics(),
+        161 => format!("{} {}", tr(crate::toggles::NAMES[crate::toggles::HIDE_PROMPTS]), if crate::toggles::toggle(crate::toggles::HIDE_PROMPTS) { tr("on") } else { tr("off") }),
         t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => tr("get out of the car first").into(),
         k @ TOGGLE.. => format!("{} {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::toggle(k - TOGGLE) { tr("on") } else { tr("off") }),
         40 => match crate::spawn::nearest_vehicle(g, 3.0) {
@@ -736,7 +1137,6 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             None => tr("get in or next to a car first").into(),
         },
         41 => crate::toggles::next_weather(),
-        43 => crate::toggles::cycle_fly(),
         83 => crate::jiggle::cycle(g, 0),
         84 => crate::jiggle::cycle(g, 1),
         94..=96 => crate::body::step(i - 94, true),
@@ -766,6 +1166,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         92 => format!("{}: {}", tr("open the menu"), key_name(next_key(&KEY_OPEN, &KEY_ACT))),
         93 => format!("{}: {}", tr("act on a prompt"), key_name(next_key(&KEY_ACT, &KEY_OPEN))),
         99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(true)),
+        8 => format!("{}: {}", tr(ROOT[8]), crate::hotkey::step_act(true)),
         89 => (0..crate::people::SAVED_COUNT).map(crate::people::saved_label).collect::<Vec<_>>().join(" | "),
         67 => crate::car::engine(),
         68 => crate::car::lights(),
@@ -801,7 +1202,6 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         },
         54 => crate::people::act_on_nearby(g),
         55 => crate::esp::cycle(),
-        56 => crate::esp::cycle_range(),
         62 => crate::mission::skip(),
         42 => {
             let c = (CORNER.load(Ordering::Relaxed) + 1) % 4;
@@ -859,6 +1259,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         }
         5 | 6 => {
             let (e, car) = carried(g, ped);
+            left(g, e);
             let p = if car { crate::game::world_position(e).unwrap_or(p) } else { p };
             let to = if i == 5 { [p[0] + f[0] * 50.0, p[1] + f[1] * 50.0, p[2]] } else { [p[0], p[1], p[2] + 20.0] };
             if !crate::spawn::teleport(g, e, to) {
@@ -981,7 +1382,6 @@ fn step1(v: usize, n: usize, fwd: bool) -> usize {
     if fwd { v % n + 1 } else if v <= 1 { n } else { v - 1 }
 }
 
-// Time of day, hour by hour: TIME 0 = not set yet (the game's), k = hour k - 1.
 const HOURS: usize = 24;
 static TIME: AtomicUsize = AtomicUsize::new(0);
 
@@ -994,7 +1394,6 @@ fn time_label() -> String {
 
 fn time_of_day(g: &Game, fwd: bool) -> String {
     let k = match TIME.load(Ordering::Relaxed) {
-        // The first press starts from noon (forward) or midnight (back).
         0 => if fwd { 13 } else { 1 },
         v => step1(v, HOURS, fwd),
     };
@@ -1030,12 +1429,16 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
     let at = |v: usize, n: usize| Some((Some(v % n), n));
     let at1 = |v: usize, n: usize| Some((v.checked_sub(1), n));
     match i {
-        43 => at(toggles::FLY_SPEED.load(Ordering::Relaxed) as usize, toggles::FLY.len()),
         t @ (105 | 106) => at(toggles::LEVEL[t - 105].load(Ordering::Relaxed) as usize, toggles::LEVELS.len()),
         143 => at(toggles::VIGNETTE.load(Ordering::Relaxed) as usize, toggles::VIGNETTES.len()),
+        144 => at(crate::fov::PICK.load(Ordering::Relaxed), crate::fov::STEPS.len()),
+        201 => at(crate::weapons::FUN.load(Ordering::Relaxed), crate::weapons::FUN_KINDS.len()),
+        k @ 151..=158 => {
+            let (i, n) = toggles::graphics_at(k - 151);
+            at(i, n)
+        }
         41 => at(toggles::WEATHER.load(Ordering::Relaxed) as usize, toggles::WEATHERS.len()),
         55 => at(esp::MODE.load(Ordering::Relaxed), esp::MODES.len()),
-        56 => at(esp::RANGE.load(Ordering::Relaxed), 4),
         46 => at(people::COUNT.load(Ordering::Relaxed), people::COUNTS.len()),
         66 => at(people::GUARD_COUNT.load(Ordering::Relaxed), people::GUARD_SIZES.len()),
         83 | 84 => at(jiggle::LEVEL[i - 83].load(Ordering::Relaxed), jiggle::LEVELS[i - 83]),
@@ -1043,6 +1446,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         42 => at(CORNER.load(Ordering::Relaxed), CORNERS.len()),
         98 => Some((Some(crate::lang::slider().0), crate::lang::slider().1)),
         99 => at(crate::hotkey::pad_choice(), crate::hotkey::PAD_CHOICES.len()),
+        8 => at(crate::hotkey::act_choice(), crate::hotkey::PAD_CHOICES.len()),
         52 => at(HERE.lock().unwrap().crime, 7),
         31 => at1(TIME.load(Ordering::Relaxed), HOURS),
         12 => at1(DIRT.load(Ordering::Relaxed), DIRTS.len()),
@@ -1054,12 +1458,13 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
 fn slide_back(g: &Game, i: usize) -> String {
     use crate::{esp, jiggle, people, toggles};
     match i {
-        43 => toggles::prev_fly(),
         t @ (105 | 106) => toggles::prev_level(t - 105),
         143 => toggles::step_vignette(false),
+        144 => crate::fov::step(g.base, false),
+        201 => crate::weapons::step_fun(false),
+        k @ 151..=158 => toggles::step_graphics(k - 151, false),
         41 => toggles::prev_weather(),
         55 => esp::prev(),
-        56 => esp::prev_range(),
         46 => people::prev_count(),
         66 => people::prev_guard_count(),
         83 | 84 => jiggle::prev(g, i - 83),
@@ -1071,6 +1476,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         }
         98 => crate::lang::step(false),
         99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(false)),
+        8 => format!("{}: {}", tr(ROOT[8]), crate::hotkey::step_act(false)),
         52 => crate::wanted::prev_crime_tier(),
         31 => time_of_day(g, false),
         12 => dirt_colour(g, false),
@@ -1084,9 +1490,30 @@ pub(crate) fn teleport_waypoint(g: &Game, ped: u64) -> String {
     teleport_xy(g, ped, x, y, tr("the waypoint"))
 }
 
+static BACK: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+static BACKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn left(_g: &Game, e: u64) {
+    if let Some(p) = crate::game::world_position(e) {
+        *BACK.lock().unwrap() = Some(p);
+        BACKED.store(false, Ordering::Relaxed);
+    }
+}
+
+fn go_back(g: &Game) -> String {
+    let Some(to) = *BACK.lock().unwrap() else { return tr("No teleport to go back from yet").into() };
+    let was = BACKED.load(Ordering::Relaxed);
+    if let Err(e) = crate::maps::put(g, [to[0], to[1], to[2] + 0.3]) {
+        return e;
+    }
+    BACKED.store(!was, Ordering::Relaxed);
+    if was { tr("Forward again").into() } else { tr("Back where you were").into() }
+}
+
 fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
     let z = crate::spawn::ground_z(g, x, y, 1000.0).unwrap_or(100.0);
     let (e, car) = carried(g, ped);
+    left(g, e);
     if !crate::spawn::teleport(g, e, [x, y, z + 2.0]) {
         return tr("teleport failed").into();
     }
@@ -1210,6 +1637,11 @@ fn refresh_here(g: &Game) {
 
 static PROMPT: Mutex<Option<(&'static str, Option<usize>, usize, std::time::Instant)>> = Mutex::new(None);
 static TOAST_CLOSED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+
+pub(crate) fn toast(s: &str) {
+    *TOAST_CLOSED.lock().unwrap() = Some((s.to_string(), std::time::Instant::now()));
+    MENU.lock().unwrap().status = s.to_string();
+}
 const PROMPT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn watch(g: &Game) {
@@ -1277,9 +1709,13 @@ pub fn tick(g: &Game) {
     crate::outfit::note_player(g);
     refresh_here(g);
     watch(g);
+    if let Some(n) = crate::world::NOTICE.lock().unwrap().take() {
+        MENU.lock().unwrap().status = n.clone();
+        *TOAST_CLOSED.lock().unwrap() = Some((n, std::time::Instant::now()));
+    }
     {
         static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let down = crate::pressed(KEY_ACT.load(Ordering::Relaxed));
+        let down = crate::pressed(KEY_ACT.load(Ordering::Relaxed)) || crate::hotkey::act_down();
         if down && !HELD.swap(true, Ordering::Relaxed) {
             if let Some((_, _, action)) = prompt() {
                 *PROMPT.lock().unwrap() = None;
@@ -1313,6 +1749,7 @@ pub fn tick(g: &Game) {
             if m.rows.is_empty() {
                 m.sel = vec![0];
                 rebuild(&mut m);
+                reopen_page(&mut m);
             }
             if m.open && let Some((_, section, action)) = prompt() {
                 *PROMPT.lock().unwrap() = None;
@@ -1323,7 +1760,9 @@ pub fn tick(g: &Game) {
             wake(false);
             return;
         }
-        if m.search.is_some() {
+        if m.entry.is_some() {
+            job = entry_key(g, &mut m, press);
+        } else if m.search.is_some() {
             job = search_key(g, &mut m, press);
         } else {
             let n = m.rows.len().max(1);
@@ -1332,26 +1771,42 @@ pub fn tick(g: &Game) {
             if edge[2] { m.sel[level] = (m.sel[level] + 1) % n }
             if let Some(Key::Jump(d)) = press { m.sel[level] = jump(m.sel[level], n, d) }
             if press == Some(Key::Tab) { start_search(&mut m) }
+            if press == Some(Key::Rename) && let Some(r) = m.rows.get(m.sel[level]).cloned() { rename(&mut m, &r) }
             let on_slider = match m.rows.get(m.sel[level]) {
                 Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
                 _ => None,
             };
-            if edge[2 + 1] && let Some(i) = on_slider {
+            let stepper = match m.rows.get(m.sel[level]) {
+                Some(&Row::Num(i)) => Some(i),
+                Some(Row::Fine(0)) => m.fine,
+                _ => None,
+            };
+            if (edge[2 + 1] || edge[4]) && let Some(i) = stepper {
+                let (g, up) = (*g, edge[4]);
+                job = Some(Box::new(move || crate::values::more(&g, i, up)));
+            } else if edge[2 + 1] && let Some(i) = on_slider {
                 let g = *g;
                 job = Some(Box::new(move || slide_back(&g, i)));
             } else if (edge[2 + 1] || back_key) && level > 0 {
                 m.sel.pop();
-                if m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
+                if m.cars.as_ref().is_some_and(|c| c.0 == 182) {
+                    m.cars = Some((181, emote_page()));
+                } else if m.fine.is_none()
+                    && let Some((f, p)) = open_pages(&m).and_then(|f| m.cars.as_ref().and_then(|c| (f.back)(c.0)).map(|p| (f, p)))
+                {
+                    m.cars = Some((p, (f.rows)(g, p)));
+                } else if m.fine.take().is_some() || m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
                 } else if m.var_group.take().is_some() {
-                } else if m.var.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
-                    m.section = m.section.and_then(parent);
+                } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
+                    m.section = m.trail.pop().unwrap_or_else(|| m.section.and_then(parent));
                 }
                 rebuild(&mut m);
             }
-            if (edge[4] || edge[5]) && let Some(r) = m.rows.get(m.sel[level]).cloned() {
+            if (edge[5] || edge[4] && stepper.is_none()) && let Some(r) = m.rows.get(m.sel[level]).cloned() {
                 job = activate(g, &mut m, r, edge[4]);
             }
         }
+        note_page(&m);
     }
     if let Some(job) = job {
         MENU.lock().unwrap().status = tr("working...").into();
@@ -1372,7 +1827,9 @@ fn start_search(m: &mut Menu) {
 
 fn end_search(m: &mut Menu) {
     m.search = None;
+    m.entry = None;
     TYPING.store(false, Ordering::Relaxed);
+    ENTRY.store(false, Ordering::Relaxed);
 }
 
 fn set_search(m: &mut Menu, text: String) {
@@ -1381,8 +1838,9 @@ fn set_search(m: &mut Menu, text: String) {
 }
 
 fn go_to(m: &mut Menu, section: Option<usize>, row: Row) {
-    (m.at, m.var, m.var_group, m.cars, m.pick, m.slots, m.saved) = (None, None, None, None, None, false, false);
+    (m.at, m.var, m.var_group, m.cars, m.pick, m.slots, m.saved, m.fine) = (None, None, None, None, None, false, false, None);
     m.path.clear();
+    m.trail.clear();
     m.section = None;
     rebuild(m);
     m.sel = vec![0];
@@ -1394,11 +1852,229 @@ fn go_to(m: &mut Menu, section: Option<usize>, row: Row) {
     };
     for k in section.map(chain).unwrap_or_default() {
         select(m, &Row::Section(k));
+        m.trail.push(m.section);
         m.section = Some(k);
         rebuild(m);
         m.sel.push(0);
     }
     select(m, &row);
+}
+
+static GUARD_PICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GUARD_MODEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn chaos_switch(t: usize) -> String {
+    let on = crate::toggles::toggle(t);
+    format!("{}: {}", tr(crate::toggles::NAMES[t]), if on { tr("on") } else { tr("off") })
+}
+
+struct Pages {
+    first: usize,
+    last: usize,
+    rows: fn(&Game, usize) -> Vec<(u64, String)>,
+    back: fn(usize) -> Option<usize>,
+    title: fn(usize) -> String,
+    label: fn(u64, &str) -> String,
+    hint: fn(u64) -> &'static str,
+    act: fn(u64) -> crate::shape::Act,
+    run: fn(&Game, u64) -> String,
+}
+const PAGE_NUM: u64 = 1 << 32;
+const PAGES: [Pages; 5] = [
+    Pages { first: crate::shape::PAGE, last: crate::shape::LAST, rows: crate::shape::rows, back: crate::shape::back, title: crate::shape::title, label: crate::shape::label, hint: crate::shape::hint, act: crate::shape::act, run: crate::shape::run },
+    Pages { first: crate::custom::PAGE, last: crate::custom::LAST, rows: crate::custom::rows, back: crate::custom::back, title: crate::custom::title, label: crate::custom::label, hint: crate::custom::hint, act: crate::custom::act, run: crate::custom::run },
+    Pages { first: crate::maps::PAGE, last: crate::maps::LAST, rows: crate::maps::rows, back: crate::maps::back, title: crate::maps::title, label: crate::maps::label, hint: crate::maps::hint, act: crate::maps::act, run: crate::maps::run },
+    Pages { first: crate::npcs::PAGE, last: crate::npcs::LAST, rows: crate::npcs::rows, back: crate::npcs::back, title: crate::npcs::title, label: crate::npcs::label, hint: crate::npcs::hint, act: crate::npcs::act, run: crate::npcs::run },
+    Pages { first: crate::animal::PAGE, last: crate::animal::LAST, rows: crate::animal::rows, back: crate::animal::back, title: crate::animal::title, label: crate::animal::label, hint: crate::animal::hint, act: crate::animal::act, run: crate::animal::run },
+];
+const _: () = assert!(crate::shape::NUM == PAGE_NUM && crate::custom::NUM == PAGE_NUM);
+
+fn pages(tag: usize) -> Option<&'static Pages> {
+    PAGES.iter().find(|p| (p.first..=p.last).contains(&tag))
+}
+
+fn open_pages(m: &Menu) -> Option<&'static Pages> {
+    m.cars.as_ref().and_then(|c| pages(c.0))
+}
+
+fn shape_page(g: &Game, m: &mut Menu, tag: usize) {
+    let Some(p) = pages(tag) else { return };
+    m.cars = Some((tag, (p.rows)(g, tag)));
+    m.sel.push(0);
+    rebuild(m);
+}
+
+fn open_fine(m: &mut Menu, i: usize) {
+    if crate::values::num(i).is_some() {
+        m.fine = Some(i);
+        m.sel.push(0);
+        rebuild(m);
+    }
+}
+
+fn open_entry(m: &mut Menu, title: String, text: String, what: Want) {
+    end_search(m);
+    m.entry = Some(Typing { title, text, sel: 0, what });
+    TYPING.store(true, Ordering::Relaxed);
+    ENTRY.store(true, Ordering::Relaxed);
+}
+
+fn entry_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOnce() -> String>> {
+    let e = m.entry.as_mut()?;
+    match press? {
+        Key::Char(c) if e.text.chars().count() < 40 => e.text.push(c),
+        Key::Bksp => {
+            e.text.pop();
+        }
+        Key::Move(1 | 2) => e.sel ^= 1,
+        Key::Esc | Key::Move(6) => end_search(m),
+        Key::Move(4 | 5) => {
+            let e = m.entry.take()?;
+            end_search(m);
+            if e.sel == 1 {
+                return None;
+            }
+            let (g, text) = (*g, e.text.trim().to_string());
+            if let Want::Shape(default) = e.what {
+                m.status = crate::shape::save_new(&g, &text, default);
+                m.cars = Some((crate::shape::SAVED, crate::shape::rows(&g, crate::shape::SAVED)));
+                rebuild(m);
+                return None;
+            }
+            if let Want::PropSearch = e.what {
+                let hits = prop_search(&m.cats[Kind::Prop as usize], &text);
+                if hits.is_empty() {
+                    m.status = tr("Nothing found: no prop has those words in its name or group").into();
+                } else {
+                    m.list = Some(hits);
+                    m.sel.push(0);
+                    rebuild(m);
+                }
+                return None;
+            }
+            return Some(match e.what {
+                Want::Shape(_) | Want::PropSearch => return None,
+                Want::Num(i) => Box::new(move || crate::values::typed(&g, i, &text)),
+                Want::Name(kind, k, save) => Box::new(move || {
+                    let s = if save {
+                        match kind {
+                            Named::Place => crate::positions::activate(&g, k, true),
+                            Named::Person => crate::people::saved_activate(&g, k, true),
+                            Named::Look => crate::outfit::look_activate(&g, k, true),
+                        }
+                    } else {
+                        format!("{}: {}", tr("Renamed"), if text.is_empty() { default_name(kind, k) } else { text.clone() })
+                    };
+                    if filled(&slot_label(kind, k)) {
+                        set_name(kind, k, &text);
+                    }
+                    s
+                }),
+            });
+        }
+        _ => {}
+    }
+    None
+}
+
+static NAMES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn name_key(kind: Named, k: usize) -> String {
+    format!("{}{}", match kind { Named::Place => "slot", Named::Person => "person", Named::Look => "look" }, k + 1)
+}
+
+fn default_name(kind: Named, k: usize) -> String {
+    format!("{} {}", tr(match kind { Named::Place => "Slot", Named::Person => "Person", Named::Look => "Look" }), k + 1)
+}
+
+fn slot_label(kind: Named, k: usize) -> String {
+    match kind {
+        Named::Place => crate::positions::label(k),
+        Named::Person => crate::people::saved_label(k),
+        Named::Look => crate::outfit::look_label(k),
+    }
+}
+
+fn filled(label: &str) -> bool {
+    !label.ends_with(tr("empty"))
+}
+
+fn name(kind: Named, k: usize) -> Option<String> {
+    let key = name_key(kind, k);
+    NAMES.lock().unwrap().iter().find(|n| n.0 == key).map(|n| n.1.clone())
+}
+
+fn set_name(kind: Named, k: usize, text: &str) {
+    let key = name_key(kind, k);
+    let mut n = NAMES.lock().unwrap();
+    n.retain(|x| x.0 != key);
+    let text: String = text.chars().filter(|c| !c.is_control() && *c != '=').collect();
+    if !text.trim().is_empty() && text.trim() != default_name(kind, k) {
+        n.push((key, text.trim().to_string()));
+    }
+}
+
+fn named(kind: Named, k: usize, label: String) -> String {
+    match name(kind, k) {
+        Some(n) if filled(&label) => label.strip_prefix(&default_name(kind, k)).map_or_else(|| label.clone(), |rest| format!("{n}{rest}")),
+        _ => label,
+    }
+}
+
+fn ask_name(m: &mut Menu, kind: Named, k: usize, save: bool) {
+    let now = name(kind, k).unwrap_or_else(|| default_name(kind, k));
+    open_entry(m, format!("{}: {}", tr("Name"), default_name(kind, k)), now, Want::Name(kind, k, save));
+}
+
+fn rename(m: &mut Menu, r: &Row) {
+    let slot = match *r {
+        Row::Slot(k) => Some((Named::Place, k)),
+        Row::Saved(k) => Some((Named::Person, k)),
+        Row::Car(k) if k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172) => Some((Named::Look, k - 2)),
+        _ => None,
+    };
+    match slot {
+        Some((kind, k)) if filled(&slot_label(kind, k)) => ask_name(m, kind, k, false),
+        _ => m.status = tr("F2 renames a saved slot").into(),
+    }
+}
+
+pub fn names_to_settings() -> String {
+    NAMES.lock().unwrap().iter().map(|(k, v)| format!("name.{k}={v}\n")).collect()
+}
+
+pub fn names_from_settings(text: &str) {
+    *NAMES.lock().unwrap() = text.lines().filter_map(|l| l.strip_prefix("name.")?.split_once('=')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect();
+}
+
+static PAGE: Mutex<String> = Mutex::new(String::new());
+static REOPEN: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+fn note_page(m: &Menu) {
+    let p = m.section.map_or(String::new(), |k| format!("menu_page={k},{}\n", m.sel.get(m.trail.len()).copied().unwrap_or(0)));
+    if let Ok(mut s) = PAGE.try_lock() && *s != p {
+        *s = p;
+    }
+}
+
+pub fn page_to_settings() -> String {
+    PAGE.lock().unwrap().clone()
+}
+
+pub fn page_from_settings(v: Option<&str>) {
+    *REOPEN.lock().unwrap() = v.and_then(|v| v.split_once(',')).and_then(|(k, s)| Some((k.trim().parse().ok().filter(|&k: &usize| k < SECTIONS.len())?, s.trim().parse().ok()?)));
+}
+
+fn reopen_page(m: &mut Menu) {
+    let Some((k, sel)) = REOPEN.lock().unwrap().take() else { return };
+    go_to(m, Some(k), Row::Search);
+    let (l, n) = (m.sel.len() - 1, m.rows.len());
+    m.sel[l] = sel.min(n.saturating_sub(1));
+}
+
+pub(crate) fn on_number() -> bool {
+    let m = MENU.lock().unwrap();
+    m.entry.is_none() && m.search.is_none() && matches!(m.rows.get(*m.sel.last().unwrap_or(&0)), Some(Row::Num(_) | Row::Fine(0)))
 }
 
 fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOnce() -> String>> {
@@ -1422,7 +2098,7 @@ fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOn
         Key::Move(k @ (4 | 5)) => {
             let f = m.index.get(*s.hits.get(s.sel)?)?;
             let (section, row) = (f.section, f.row.clone());
-            let opens = matches!(row, Row::Section(_) | Row::Action(0..=2 | 7 | 45 | 20 | 21 | 34 | 50 | 65 | 79 | 89));
+            let opens = matches!(row, Row::Section(_) | Row::Num(_) | Row::Action(0..=2 | 7 | 45 | 20 | 21 | 34 | 50 | 65 | 79 | 89 | 160 | 170 | 171 | 172 | 173 | 175 | 181 | 183 | 190 | 242 | 269));
             if !opens {
                 return activate(g, m, row, k == 4);
             }
@@ -1437,10 +2113,18 @@ fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOn
 
 fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnOnce() -> String>> {
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
+    if let Row::Action(i) = row
+        && [CLOTHES, BODY, FITNESS].iter().any(|&k| SECTIONS[k].2.contains(&i))
+        && crate::swap::not_human()
+    {
+        m.status = tr("Not available for this character").into();
+        return None;
+    }
     match row {
         Row::Search => start_search(m),
-        Row::Action(i) if i < 3 || i == 45 => {
-            let i = if i == 45 { 3 } else { i };
+        Row::Action(i) if i < 3 || i == 45 || i == 269 => {
+            GUARD_MODEL.store(i == 269, Ordering::Relaxed);
+            let i = if i >= 45 { 3 } else { i };
             if i == 2 {
                 crate::spawn::appearance(g);
             }
@@ -1449,10 +2133,42 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             m.sel.push(0);
             rebuild(m);
         }
+        Row::Action(226) => open_entry(m, tr("Search props").into(), String::new(), Want::PropSearch),
+        Row::Action(227) => {
+            let hashes = crate::props::recent();
+            let l: Vec<usize> = hashes.iter().filter_map(|h| m.cats[Kind::Prop as usize].iter().position(|e| e.hash == *h)).collect();
+            if l.is_empty() {
+                m.status = tr("Nothing yet: props you spawn from this list show here").into();
+            } else {
+                m.list = Some(l);
+                m.sel.push(0);
+                rebuild(m);
+            }
+        }
         Row::Section(k) => {
+            if k == CLOCK_PAGE {
+                std::thread::spawn(crate::sky::refresh);
+            }
+            m.trail.push(m.section);
             m.section = Some(k);
             m.sel.push(0);
             rebuild(m);
+        }
+        Row::Num(i) => open_fine(m, i),
+        Row::Fine(k) => {
+            let (g, i) = (*g, m.fine?);
+            match k {
+                0 => job = Some(Box::new(move || crate::values::more(&g, i, true))),
+                1 => job = Some(Box::new(move || crate::values::next_step(i))),
+                2 => {
+                    let n = crate::values::num(i)?;
+                    let now = (n.get)(n.id).map_or(String::new(), |v| crate::values::text(&crate::values::Num { unit: "", ..n }, Some(v)));
+                    let unit = n.unit.trim();
+                    let title = if unit.is_empty() { crate::values::label(&n).to_string() } else { format!("{} ({unit})", crate::values::label(&n)) };
+                    open_entry(m, title, now, Want::Num(i));
+                }
+                _ => job = Some(Box::new(move || crate::values::reset(&g, i))),
+            }
         }
         Row::Group(t, _) => {
             m.path.push(t);
@@ -1463,9 +2179,29 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             let kind = m.at.unwrap_or(Kind::Prop);
             let e = &m.cats[kind as usize][i];
             let (name, hash, size) = (e.name.clone(), e.hash, e.size);
+            if matches!(kind, Kind::Wardrobe | Kind::Look) {
+                let g = *g;
+                job = Some(Box::new(move || crate::outfit::toggle_item(&g, hash as u32)));
+                return job;
+            }
+            if kind == Kind::Person && GUARD_MODEL.load(Ordering::Relaxed) {
+                let g = *g;
+                job = Some(Box::new(move || crate::people::squad_of(&g, hash, &name)));
+                return job;
+            }
             if kind == Kind::Person {
                 m.status = crate::people::choose(hash, &name);
                 return None;
+            }
+            if kind == Kind::Weapon && GUARD_PICK.load(Ordering::Relaxed) {
+                let g = *g;
+                job = Some(Box::new(move || crate::people::choose_guard_weapon(&g, hash as u32, (hash >> 32) as u32)));
+                return job;
+            }
+            if kind == Kind::Weapon {
+                let g = *g;
+                job = Some(Box::new(move || crate::weapons::pick(&g, hash as u32, (hash >> 32) as u32)));
+                return job;
             }
             let variants = if kind == Kind::Vehicle { crate::spawn::unique_variants(g, hash) } else { vec![] };
             if variants.is_empty() {
@@ -1499,6 +2235,135 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             m.sel.push(0);
             rebuild(m);
         }
+        Row::Action(160) => {
+            let steps = [(0, tr("Next outfit").to_string()), (0, tr("Previous outfit").to_string())];
+            m.cars = Some((160, steps.into_iter().chain(crate::outfit::my_outfits(g)).collect()));
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Action(181) => {
+            m.cars = Some((181, emote_page()));
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 181) => {
+            if k == 0 {
+                crate::emote::NEARBY.fetch_xor(true, Ordering::Relaxed);
+                m.cars = Some((181, emote_page()));
+            } else if k < 3 {
+                let g = *g;
+                job = Some(Box::new(move || crate::emote::stop(&g, k == 2)));
+            } else if let Some(&(group, _)) = m.cars.as_ref().and_then(|c| c.1.get(k)) {
+                m.cars = Some((182, crate::emote::rows(group as usize)));
+                m.sel.push(0);
+                rebuild(m);
+            }
+        }
+        Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 182) => {
+            let Some(&(scenario, _)) = m.cars.as_ref().and_then(|c| c.1.get(k)) else { return None };
+            let g = *g;
+            let nearby = right || crate::emote::NEARBY.load(Ordering::Relaxed);
+            job = Some(Box::new(move || crate::emote::start(&g, scenario, nearby)));
+        }
+        Row::Action(183) => shape_page(g, m, crate::shape::PAGE),
+        Row::Action(202) => shape_page(g, m, crate::custom::PAGE),
+        Row::Action(230) => shape_page(g, m, crate::maps::PAGE),
+        Row::Action(231) => shape_page(g, m, crate::maps::MINI),
+        Row::Car(k) if let Some(p) = open_pages(m) => {
+            let id = m.cars.as_ref().and_then(|c| c.1.get(k)).map(|c| c.0)?;
+            if p.first == crate::shape::PAGE && let Some(i) = crate::shape::is_delete(id) {
+                m.status = crate::shape::delete(i);
+                m.sel.pop();
+                m.cars = Some((crate::shape::SAVED, crate::shape::rows(g, crate::shape::SAVED)));
+                rebuild(m);
+                return None;
+            }
+            match (p.act)(id) {
+                crate::shape::Act::Page(t) => shape_page(g, m, t),
+                crate::shape::Act::Name(default) => open_entry(m, tr("Name this shape").to_string(), default.clone(), Want::Shape(Box::leak(default.into_boxed_str()))),
+                crate::shape::Act::Say(s) => m.status = s,
+                crate::shape::Act::Run => {
+                    let g = *g;
+                    let run = p.run;
+                    job = Some(Box::new(move || run(&g, id)));
+                }
+            }
+        }
+        Row::Action(173) => {
+            m.cars = Some((173, crate::outfit::worn_pieces(g)));
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Action(175) => {
+            m.cars = Some((175, crate::outfit::skin_pieces(g)));
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 175) => {
+            let Some(&(id, _)) = m.cars.as_ref().and_then(|c| c.1.get(k)) else { return None };
+            let g = *g;
+            job = Some(Box::new(move || crate::outfit::toggle_skin(&g, id as u32, (id >> 32) as u32)));
+        }
+        Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 173) => {
+            let Some(&(id, _)) = m.cars.as_ref().and_then(|c| c.1.get(k)) else { return None };
+            let g = *g;
+            job = Some(Box::new(move || crate::outfit::toggle_variant(&g, id as u32, (id >> 32) as u32)));
+        }
+        Row::Action(172) => {
+            m.cars = Some((172, vec![(0, String::new()); crate::outfit::LOOKS + 2]));
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Car(k) if k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172) && (right || !filled(&crate::outfit::look_label(k - 2))) => ask_name(m, Named::Look, k - 2, true),
+        Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => {
+            let g = *g;
+            job = Some(Box::new(move || match k {
+                0 => crate::outfit::step_look(&g, 1),
+                1 => crate::outfit::step_look(&g, -1),
+                k => crate::outfit::look_activate(&g, k - 2, right),
+            }));
+        }
+        Row::Action(234) => {
+            GUARD_PICK.store(true, Ordering::Relaxed);
+            let mut l = weapon_entries(g);
+            if l.is_empty() {
+                m.status = tr("Not done: the game's weapon list is not readable").into();
+                return None;
+            }
+            let mixed = tr("Mixed (each guard his own)").to_string();
+            l.insert(0, Entry { name: mixed.clone(), path: vec![mixed], hash: 0, size: 0.0 });
+            m.cats[Kind::Weapon as usize] = l;
+            m.at = Some(Kind::Weapon);
+            m.path.clear();
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Action(235) => shape_page(g, m, crate::npcs::PAGE),
+        Row::Action(242) => shape_page(g, m, crate::animal::PAGE),
+        Row::Action(190) => {
+            GUARD_PICK.store(false, Ordering::Relaxed);
+            m.cats[Kind::Weapon as usize] = weapon_entries(g);
+            if m.cats[Kind::Weapon as usize].is_empty() {
+                m.status = tr("Not done: the game's weapon list is not readable").into();
+                return None;
+            }
+            m.at = Some(Kind::Weapon);
+            m.path.clear();
+            m.sel.push(0);
+            rebuild(m);
+        }
+        Row::Action(i @ (170 | 171)) => {
+            let look = i == 171;
+            let Some(fits) = crate::outfit::note_worn(g) else {
+                m.status = tr("Not available for this character").into();
+                return None;
+            };
+            m.cats[Kind::Wardrobe as usize + usize::from(look)] = wardrobe_entries(look, fits);
+            m.at = Some(if look { Kind::Look } else { Kind::Wardrobe });
+            m.path.clear();
+            m.sel.push(0);
+            rebuild(m);
+        }
         Row::Action(i @ (50 | 65 | 79)) => {
             m.pick = Some(match i { 50 => 0, 65 => 1, _ => 2 });
             m.sel.push(0);
@@ -1509,6 +2374,8 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             m.sel.push(0);
             rebuild(m);
         }
+        Row::Slot(k) if right || !filled(&crate::positions::label(k)) => ask_name(m, Named::Place, k, true),
+        Row::Saved(k) if right || !filled(&crate::people::saved_label(k)) => ask_name(m, Named::Person, k, true),
         Row::Slot(k) => {
             let g = *g;
             job = Some(Box::new(move || crate::positions::activate(&g, k, right)));
@@ -1523,9 +2390,25 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             job = Some(Box::new(move || crate::people::saved_activate(&g, k, right)));
         }
         Row::Pick(w, k) => job = Some(Box::new(move || if w == 0 { crate::character::pick_bond(k) } else { crate::character::pick_temper_for(w - 1, k) })),
+        Row::Car(k) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => {
+            let g = *g;
+            job = Some(Box::new(move || match k {
+                0 => crate::outfit::step_mine(&g, 1),
+                1 => crate::outfit::step_mine(&g, -1),
+                k => crate::outfit::wear_mine(&g, k - 2),
+            }));
+        }
         Row::Car(k) => {
+            static ARMED: Mutex<Option<(u64, std::time::Instant)>> = Mutex::new(None);
             if let Some((what, l)) = m.cars.take()
                 && let Some((root, label)) = l.get(k).cloned()
+                && (what != 21 || ARMED.lock().unwrap().take().is_some_and(|(r, t)| r == root && t.elapsed() < std::time::Duration::from_secs(3)) || {
+                    *ARMED.lock().unwrap() = Some((root, std::time::Instant::now()));
+                    m.cars = Some((what, l));
+                    let ask = format!("remove {label} for good? Enter again to remove (it cannot be undone)");
+                    job = Some(Box::new(move || ask));
+                    false
+                })
             {
                 let g = *g;
                 job = Some(Box::new(move || {
@@ -1569,7 +2452,7 @@ const FLY_KEYS: [(usize, &str); 3] = [
 pub(crate) fn pad_back() {
     let root = {
         let m = MENU.lock().unwrap();
-        m.at.is_none() && m.section.is_none() && m.pick.is_none() && !m.slots && !m.saved && m.cars.is_none() && m.var.is_none() && m.search.is_none()
+        m.at.is_none() && m.section.is_none() && m.pick.is_none() && !m.slots && !m.saved && m.cars.is_none() && m.var.is_none() && m.search.is_none() && m.fine.is_none() && m.entry.is_none()
     };
     remote(if root { "close" } else { "back" });
 }
@@ -1587,13 +2470,106 @@ fn help(m: &Menu, r: &Row) -> &'static str {
     tr(help_en(m, r))
 }
 
+fn hint_of(m: &Menu, r: &Row) -> String {
+    let named = matches!(r, Row::Slot(_) | Row::Saved(_)) || matches!(r, Row::Car(k) if *k >= 2 && m.cars.as_ref().is_some_and(|c| c.0 == 172));
+    match r {
+        Row::Num(i) => format!("{} {}", crate::values::hint(*i), tr("Left / Right change it; Enter or A: step, typing, reset.")),
+        Row::Fine(k) => format!("{}. {}", crate::values::fine_hint(*k), m.fine.map_or(String::new(), crate::values::hint)),
+        _ if named => format!("{} {}", help(m, r), tr("F2 renames it (keyboard).")),
+        _ => help(m, r).to_string(),
+    }
+}
+
 fn help_en(m: &Menu, r: &Row) -> &'static str {
     match r {
         Row::Section(k) => SECTIONS[*k].1,
         Row::Action(i) => match *i {
             143 => "Left / Right: the game's own, off, or a black, red, pink, cyan or orange edge (saved)",
-            144 => "No banner while you play: the F6 offers (unlock, flip upright, clear wanted, tracker) stay off",
+            144 => "Left / Right: how wide the camera sees; the game's own is 100% (saved)",
+            145 => "The game decides the field of view again; clears the pick above",
+            146 => "You vanish from view, the game's own way; again to come back",
+            180 => "Control back if the free camera, noclip or a script left you frozen or the view stuck",
+            181 => "The game's own dances, cheers, phone poses, workouts, sitting and lying down, on you or the nearby person",
+            160 => "The outfits of whoever you play: Jason, Lucia, Mandy, Vicki or anyone you play as",
+            170 => "Any clothing piece of the game's wardrobes that fits your body: Enter puts it on, Enter again takes it off",
+            171 => "Hair, makeup, nails, tattoos, body hair, skin details and teeth, the Wardrobe's way",
+            175 => "Every layer of your body that is not clothing (pubic hair, skin, details): Enter takes it off, again puts it back",
+            174 => "Only your clothes show: head, hair and body vanish and the clothes move on their own; off brings you back",
+            173 => "Every piece you wear, one row each: Enter takes it off, Enter again puts it back on",
+            172 => "20 slots for whole looks: save what you wear, put it back on with one press (saved)",
+            148 => "Everything at 40% speed; again for normal speed",
+            149 => "The world stands still and the camera flies free: WASD, Space / Ctrl, Shift faster, mouse turns",
+            150 => "The game decides its speed again",
+            151 => "Left / Right: background blur, 0% to 1000% of the game's (saved)",
+            152 => "Left / Right: blur of fast movement, 0% to 1000% of the game's (saved)",
+            153 => "Left / Right: the weather's screen filter, 0% (even picture) to 1000% of the game's (saved)",
+            154 => "Left / Right: the green cast of stormy weather, 0% to 1000% of the game's (saved)",
+            155 => "Left / Right: coloured fringes at the screen edges, from none (0%) to strong; 100% is the game's (saved)",
+            156..=158 => "Left / Right: how much of this colour the whole picture keeps, 0% to 1000% (saved)",
+            159 => "Colour filter, white balance, chromatic aberration and tint back to the game's; blur and vignette stay",
+            161 => "No banner while you play: the F6 offers (unlock, flip upright, clear wanted, tracker) stay off",
             142 => "No black bars at the top and bottom of the picture; off is the game's own",
+            203 => "Planes and helicopters you spawn appear high up (Vehicle values), engine running, you in the seat (saved)",
+            204 => "Straight into the driver's seat, no door: a jet whose canopy stays shut, a car you can't reach (reach in Vehicle values)",
+            205 => "Tyres can't be shot or punctured: the game's own setting, kept with the vehicle you sit in",
+            206 => "Lights on all four sides of the vehicle you sit in, in its own colour; shows on vehicles that have them",
+            207 => "The vehicle you sit in, and each you get into: strong, no visible damage, unbreakable lights, no engine or tank fire (saved)",
+            208 => "One blip on the vehicle you sit in, or the one you drove last; it follows the vehicle",
+            209 => "Takes the vehicle mark off the map",
+            210 => "Music files from a folder on this PC play as the vehicle radio (saved; restarts with the game)",
+            211 => "When the radio is off: a game station pauses it. Over stations: it plays over any station (turn the game's radio volume down)",
+            212 => "The next track",
+            213 => "The track before",
+            214 => "Plays the folder in a random order; off: by name",
+            215 => "My music also plays when you are on foot",
+            216 => "Reads the folder again (subfolders too): mp3, wav, wma, aiff, au",
+            217 => "Enter: the folder whose path is on the clipboard (Explorer: Shift + right click, Copy as path); anything else: the default folder (music in worldsmith's data folder)",
+            218 => "The file playing now",
+            220 => "Puts the Day, Month and Year above into the game (the value shown is the game's date now); a save keeps it",
+            221 => "The date the game had before Set the date was first used; a save keeps it",
+            222 => "The weather's lightning flashes once, whatever the weather",
+            226 => "Keyboard: type words of a prop's name or group (chair, bottle, sign); up to 100 props",
+            227 => "The last 20 props you spawned from this list, newest first",
+            228 => "Removes the last prop you spawned",
+            229 => "Removes every prop you spawned; the game's own props stay",
+            230 => "The game's map parts (IPLs), named where known: switch them on and off, read back from the game",
+            232 => "Save first: passes the story mission running now as if you finished it, by the mission's own pass; your story save changes and it cannot be undone",
+            231 => "Go to the maps of three of the game's minigames (their map parts load first) and come back",
+            219 => "The car you drive flies: W / RT throttle, S / LT brake, Down / stick back climbs, Up / stick forward dives, Left / Right banks; take off fast with the nose up (values: Vehicle values)",
+            202 => "The vehicle you sit in, laid out like the customs shop: parts per slot, performance, tuning numbers, presets per model",
+            183 => "Every body control of the character you play: breasts, butt, muscle, weight and the rest, groups, random, undo, saved shapes",
+            233 => "Full health for your bodyguards, the hurt walk and blood gone; a hurt guard also heals up by himself",
+            234 => "The weapon every bodyguard carries, from the whole weapon list (now and for new guards; saved); Mixed: each his own",
+            235 => "The living adults around you, nearest first, with their distance: play as one or spawn a copy",
+            236 => "Nearby NPCs get a gun and attack you (your bodyguards fight back); may break missions. Off calms them and takes their rounds; never saved",
+            237 => "NPCs around you, police too, get a random weapon (reach in Chaos); off takes the rounds back, police keep theirs. Not seen working yet",
+            238 => "Now and then a vehicle of a random kind and colour appears ahead; the oldest goes first, never one someone sits in. Not seen working yet",
+            239 => "With Random vehicles: aircraft too, high up with the engine running",
+            240 => "With Random vehicles: boats too, only where the place ahead is water",
+            241 => "Removes only what Chaos made; the one you or an NPC sits in stays",
+            242 => "Play as one of the game's animals, by group; Back to yourself returns. Animals carry no weapons, the map may not open, and fish and sea life die on land",
+            260..=268 => "Adds this one to your bodyguards (up to 10: then the oldest leaves)",
+            270 => "Every bodyguard, now and the ones you bring later, cannot be hurt (saved)",
+            269 => "Every model by kind: people (story characters, police, military, gangs, women, men...) and animals; Enter adds that one to your bodyguards",
+            243 => "Jason or Lucia (whoever you play) owns every clothing piece the game has for them, as if bought: it all shows in their own wardrobe in the game",
+            190 => "Every weapon of the game by kind, its special variants, or All weapons: Enter gives it with the rounds set in Weapons values",
+            191 => "Lifts the one-per-kind carry limit (two pistols, every rifle); off may drop extra weapons later",
+            192 => "Your shots go exactly where the crosshair points (yours only; pellets still spread, recoil still moves the aim)",
+            193 => "Each hit sets off a small nuke (size and gap in Weapons values); keep your distance or use Invincible",
+            194 => "Takes soot, dirt and rust off the weapon in hand",
+            195 => "The weapon in hand, and each one you fire while on, never wears (saved)",
+            196 => "Each shot takes you to where it hit; a vehicle hit puts you in its driver's seat, or a free passenger seat",
+            197 => "Remembers every weapon you carry with its rounds, also after a restart",
+            198 => "Takes your weapons away, then gives the saved ones back with their rounds",
+            199 => "Every weapon you carry to its maximum, the clip in hand too",
+            200 => "Takes every weapon away",
+            201 => "Left / Right: Off, Fire, Explosion, Water or Firework where each shot hits (saved)",
+            247 => "Into the nearest train within the train reach: the driver's seat if nobody drives it, else a free passenger seat; nobody is pulled out",
+            248 => "Back to the spot your last teleport left (waypoint, objective, saved position, forward, up, train, teleport gun, minigame map); press again to go forward",
+            245 => "Off, logos and intros, or every video (the menu's background videos too): the launcher's own movie skip (Darner, VIctory), from its next start",
+            246 => "The opening scenes play at 100 times speed, the game's own switch; it only matters while the opening is ahead (saved)",
+            244 => "Your position X / Y / Z, heading, the game's clock and frames per second on one line at the bottom (menu closed; saved)",
+            k @ 223..=225 => ["No new trains run on the tracks (the game's own switch); ones already out ride on (saved)", "No new boats sail around you (the game's own switch); ones already out stay (saved)", "The game makes no new police walking or driving around; a wanted level still sends them (saved)" ][k - 223],
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
             10 => "Sit in the vehicle you spawned last",
@@ -1617,7 +2593,6 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             62 => "Skips the current mission stage, as the game's own skip",
             54 => "Right: next action; Enter: everyone within 30 m",
             55 => "Left / Right: people, vehicles, loot (guns, ammo, cash, drugs) or all: police blue, hostile red, dead grey",
-            56 => "How far ESP looks: Left / Right",
             30 => "Repairs the car you are in or next to",
             36 => "Puts the car back on its wheels",
             37 => "A big push forward",
@@ -1627,9 +2602,8 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             41 => "Left / Right: weather, held and saved, snow included; Game hands it back",
             42 => "Where the menu sits on screen: Left / Right",
             80 => "Every toggle off, picks to defaults, Natural reputation, guards gone; saved positions and cars stay",
-            43 => "Noclip and fly speed: Left / Right",
-            83 => "Chest soft-body motion of adult bodies (everyone): Left / Right",
-            84 => "Butt soft-body motion of adult bodies (everyone); above Game also more side to side: Left / Right",
+            83 => "Chest soft-body motion of adult bodies (everyone): Left / Right picks a preset; any number in Jiggle fine tune",
+            84 => "Butt soft-body motion of adult bodies (everyone); above Game also more side to side: Left / Right picks a preset; any number in Jiggle fine tune",
             67 => "Starts or stops the engine of the car you are in",
             68 => "Headlights: game, always on, always off",
             69 => "Opens every door, hood and trunk, or shuts them",
@@ -1656,7 +2630,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             60 => "All your clothes off, or all back on",
             61 => "All clothes off the bodyguards (also new ones), or back on",
             48 => "Sends the bodyguards away",
-            49 => "A full set of guns, ammo full",
+            49 => "A quick full set: one gun of each kind, thrown and melee, ammo full",
             50 => "Jason & Lucia: pick a status, held until Natural",
             65 => "Jason's Criminal Profile (whoever you play): pick one, held until Natural",
             79 => "Lucia's Criminal Profile (whoever you play): pick one, held until Natural",
@@ -1678,15 +2652,33 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             97 => "Dresses the body now, as waking up does (in a mission: once it lets go)",
             93 => "Enter: the next F-key for doing what a prompt offers (saved)",
             99 => "Left / Right: buttons held together flip first person (saved); each still does its own thing in the game",
+            8 => "Left / Right: buttons held together do what a prompt offers, like its key (saved)",
             98 => "Menu language: Left / Right (saved). Translations are made by players: see the project page",
             89 => "10 slots: Enter spawns a saved person (empty: saves the closest); Right saves over it",
             _ => "",
         },
         Row::Search => "Enter, or Tab on any page: type to find any row",
         Row::Slot(_) => "Enter: go there (empty: save here); Right: save here over it (your car comes along)",
+        Row::Car(k) if let Some(p) = open_pages(m) => m.cars.as_ref().and_then(|c| c.1.get(*k)).map_or("", |c| (p.hint)(c.0)),
+        Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 175) => "Enter: take this layer off (it stays off); again: put it back on",
+        Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 173) => "Enter: take this piece off; again: put it back on",
+        Row::Car(0) if m.cars.as_ref().is_some_and(|c| c.0 == 181) => "Enter switches who the animations below are for: you, or the person next to you (or the one you spawned last)",
+        Row::Car(1) if m.cars.as_ref().is_some_and(|c| c.0 == 181) => "Ends your dance or pose the game's way, with its exit; walking off ends it too",
+        Row::Car(2) if m.cars.as_ref().is_some_and(|c| c.0 == 181) => "Ends the dance or pose of the person next to you (or the one you spawned last)",
+        Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 181) => "One row per animation of this group",
+        Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 182) => "Enter: start it on whoever Who does it names (page before). Seats and railings look best near one",
+        Row::Car(0) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => "Puts on the next saved look; again for the one after",
+        Row::Car(1) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => "Puts on the saved look before; again for the one before that",
+        Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 172) => "Enter: wear this look (empty: save what you wear); Right: save what you wear over it",
+        Row::Car(0) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Puts on the outfit after the one on now; again for the next",
+        Row::Car(1) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Puts on the outfit before the one on now; again for the one before",
+        Row::Car(2) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Your whole look from before the first outfit you picked here",
+        Row::Car(_) if m.cars.as_ref().is_some_and(|c| c.0 == 160) => "Enter: wear this outfit; the menu stays here to try the next",
         Row::Saved(_) => "Enter: spawn this person 3 m ahead (empty: save the closest); Right: save the closest over it",
         Row::Pick(_, 0) => "The game decides again: what it had is put back",
         Row::Pick(..) => "Forced now and put back whenever it drifts (saved)",
+        Row::Leaf(_) if matches!(m.at, Some(Kind::Wardrobe | Kind::Look)) => "Enter: put it on (its wardrobe loads first, up to 6 held); Enter again: take it off",
+        Row::Group(..) | Row::Leaf(_) if m.at == Some(Kind::Weapon) => "Select a weapon to get it with ammo (rounds in Weapons values)",
         _ if m.at.is_some() => "",
         _ => "",
     }
@@ -1698,9 +2690,14 @@ enum Tail {
     More(Option<usize>),
     Field(bool),
     Slider(String, Option<usize>, usize),
+    Value(String),
+    Detail(String),
 }
 
 fn row_view(l: String) -> (String, Tail) {
+    if let Some((t, d)) = l.split_once('\t') {
+        return (t.into(), Tail::Detail(d.into()));
+    }
     if let Some(t) = l.strip_suffix(": on") {
         return (t.into(), Tail::Toggle(true));
     }
@@ -1723,8 +2720,6 @@ static BANNER_AT: Mutex<Option<(usize, usize, Vec<u32>)>> = Mutex::new(None);
 fn banner_levels() -> &'static [(usize, usize, Vec<u32>)] {
     BANNER.get_or_init(|| unsafe {
         use windows_sys::Win32::Storage::Compression::*;
-        // Looked up at run time rather than imported: Wine's cabinet.dll has no Compression API, and
-        // calling an import Wine lacks stops the process. Without these the menu just has no banner.
         type Create = unsafe extern "system" fn(COMPRESS_ALGORITHM, *const COMPRESS_ALLOCATION_ROUTINES, *mut DECOMPRESSOR_HANDLE) -> i32;
         type Unpack = unsafe extern "system" fn(DECOMPRESSOR_HANDLE, *const core::ffi::c_void, usize, *mut core::ffi::c_void, usize, *mut usize) -> i32;
         type Close = unsafe extern "system" fn(DECOMPRESSOR_HANDLE) -> i32;
@@ -1859,6 +2854,18 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     let (name, value) = l.rsplit_once(": ").map_or((l.clone(), String::new()), |(a, b)| (a.to_string(), b.to_string()));
                     (is_sel, name, Tail::Slider(value, at, n), false)
                 }
+                &Row::Num(i) => {
+                    let n = crate::values::num(i);
+                    let label = n.map_or("", |n| crate::values::label(&n)).to_string();
+                    let v = crate::values::shown(i);
+                    let mark = format!(" ({})", tr("untested"));
+                    let v = if crate::values::untested(i) && label.chars().count() + v.chars().count() + mark.chars().count() <= VALUE_ROOM { v + &mark } else { v };
+                    (is_sel, label, Tail::Value(v), false)
+                }
+                Row::Fine(0) => {
+                    let i = m.fine.unwrap_or(0);
+                    (is_sel, crate::values::num(i).map_or("", |n| crate::values::label(&n)).to_string(), Tail::Value(crate::values::shown(i)), false)
+                }
                 _ => {
                     let (l, t) = row_view(row_label(&m, r));
                     (is_sel, l, t, glow(r))
@@ -1876,9 +2883,17 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 if s.hits.is_empty() && !s.text.trim().is_empty() {
                     lines.push((false, tr("Nothing matches. Try wanted, car, teleport").into(), Tail::None, false));
                 }
-                let hint = s.hits.get(s.sel).and_then(|&h| m.index.get(h)).map_or("", |f| help(&m, &f.row));
-                let hint = if s.text.is_empty() { tr("Type a few letters: wanted, god, car, teleport, cash") } else { hint };
+                let hint = s.hits.get(s.sel).and_then(|&h| m.index.get(h)).map_or(String::new(), |f| hint_of(&m, &f.row));
+                let hint = if s.text.is_empty() { tr("Type a few letters: wanted, god, car, teleport, cash").to_string() } else { hint };
                 (tr("Search").to_string(), lines, s.sel, s.hits.len(), first, win, m.status.clone(), hint, 0)
+            } else if let Some(e) = &m.entry {
+                let lines = vec![(false, e.text.clone(), Tail::Field(true), false), (e.sel == 0, tr("OK").to_string(), Tail::None, false), (e.sel == 1, tr("Cancel").to_string(), Tail::None, false)];
+                let hint = match e.what {
+                    Want::Num(i) => format!("{} {}", tr("Type a number; empty puts the default back."), crate::values::hint(i)),
+                    Want::Name(..) | Want::Shape(_) => tr("Enter or A keeps this name; type to change it (keyboard).").to_string(),
+                    Want::PropSearch => tr("Type words of a prop's name or group, then Enter").to_string(),
+                };
+                (e.title.clone(), lines, e.sel + 1, 3, 0, ROWS, m.status.clone(), hint, 3)
             } else {
                 let sel = *m.sel.last().unwrap_or(&0);
                 let first = sel.saturating_sub(ROWS / 2).min(m.rows.len().saturating_sub(ROWS));
@@ -1886,13 +2901,25 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 let title = match (m.at, m.section) {
                     _ if m.slots => tr(ROOT[7]).to_string(),
                     _ if m.saved => tr(ROOT[89]).to_string(),
+                    _ if m.cars.as_ref().is_some_and(|c| c.0 == 160) => tr("Outfits").to_string(),
+                    _ if m.cars.as_ref().is_some_and(|c| c.0 == 172) => tr("Saved looks").to_string(),
+                    _ if m.cars.as_ref().is_some_and(|c| c.0 == 173) => tr("What you wear").to_string(),
+                    _ if m.cars.as_ref().is_some_and(|c| c.0 == 175) => tr("Skin pieces").to_string(),
+                    _ if m.cars.as_ref().is_some_and(|c| c.0 == 181) => tr("Dances & emotes").to_string(),
+                    _ if m.fine.is_none() && let Some(p) = open_pages(&m) => (p.title)(m.cars.as_ref().map_or(0, |c| c.0)),
+                    _ if m.cars.as_ref().is_some_and(|c| c.0 == 182) => {
+                        let group = m.cars.as_ref().and_then(|c| c.1.first()).and_then(|r| crate::emote::group_of(r.0)).unwrap_or(0);
+                        let who = if crate::emote::NEARBY.load(Ordering::Relaxed) { tr("nearby person") } else { tr("you") };
+                        format!("{}  /  {}  ({who})", tr("Dances & emotes"), tr(crate::emote::GROUPS[group]))
+                    }
+                    _ if m.fine.is_some() => m.fine.and_then(crate::values::num).map_or(String::new(), |n| crate::values::label(&n).to_string()),
                     _ if m.pick.is_some() => match m.pick.unwrap_or(0) % 3 { 0 => tr(ROOT[50]).to_string(), w => format!("{}: {}", tr("Criminal status"), ["Jason", "Lucia"][w - 1]) },
-                    (Some(k), _) => std::iter::once(tr(ROOT[k as usize]).to_string()).chain(m.path.iter().map(|p| group_label(p))).collect::<Vec<_>>().join("  /  "),
+                    (Some(k), _) => std::iter::once(match k { Kind::Wardrobe => tr("Wardrobe"), Kind::Look => tr("Appearance"), Kind::Weapon if GUARD_PICK.load(Ordering::Relaxed) => tr("Bodyguards' weapon"), Kind::Person if GUARD_MODEL.load(Ordering::Relaxed) => tr("Bodyguards"), Kind::Weapon => tr("Pick a weapon"), _ => tr(ROOT[k as usize]) }.to_string()).chain(m.path.iter().map(|p| group_label(p))).collect::<Vec<_>>().join("  /  "),
                     (None, Some(k)) => chain(k).iter().map(|&j| tr(SECTIONS[j].0)).collect::<Vec<_>>().join("  /  "),
                     _ => tr("Main menu").to_string(),
                 };
-                let hint = m.rows.get(sel).map_or("", |r| help(&m, r));
-                let keys = if matches!(m.rows.get(sel), Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some()) { 2 } else { 1 };
+                let hint = m.rows.get(sel).map_or(String::new(), |r| hint_of(&m, r));
+                let keys = if matches!(m.rows.get(sel), Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some()) || matches!(m.rows.get(sel), Some(Row::Num(_) | Row::Fine(0))) { 2 } else { 1 };
                 (title, lines, sel, m.rows.len(), first, ROWS, m.status.clone(), hint, keys)
             }
         };
@@ -1908,7 +2935,8 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let hint_h = if hint.is_empty() { 0 } else { s(34) };
+        let hint_lines = (hint.chars().count() as i32 + HINT_LINE - 1) / HINT_LINE;
+        let hint_h = if hint.is_empty() { 0 } else { s(14) + s(20) * hint_lines.clamp(1, 3) };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
         let list_h = rows_h - hint_h;
         let panel_h = head + bar + rows_h + foot;
@@ -2104,6 +3132,19 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     }
                     continue;
                 }
+                Tail::Detail(v) => {
+                    text(v, rect(right - s(VALUE_W), y, right, y + rh), DIM, f_small, DT_RIGHT);
+                    label_end = right - s(VALUE_W) - s(10);
+                }
+                Tail::Value(v) => {
+                    let vr = rect(right - s(VALUE_W), y, right, y + rh);
+                    if *is_sel {
+                        text(&format!("\u{2039} {v} \u{203a}"), vr, 0xffffff, f_small, DT_RIGHT);
+                    } else {
+                        text(v, vr, CYAN, f_small, DT_RIGHT);
+                    }
+                    label_end = right - s(VALUE_W) - s(10);
+                }
                 Tail::Slider(v, ..) => {
                     let vr = rect(right - s(SLIDER_VALUE), y, right, y + rh);
                     if *is_sel {
@@ -2118,12 +3159,18 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             text(l, rect(pad, y, label_end, y + rh), fg, f_row, DT_LEFT);
         }
         if hint_h > 0 {
-            text(hint, rect(pad, head + bar + list_h, w - pad, head + bar + rows_h), 0xc4b8d4, f_foot, DT_LEFT);
+            let t = wide(&hint);
+            let mut r = rect(pad, head + bar + list_h + s(7), w - pad, head + bar + rows_h - s(7));
+            SelectObject(dc, f_foot);
+            SetTextColor(dc, bgr(0xc4b8d4));
+            DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EDITCONTROL);
         }
         let close = key_name(KEY_OPEN.load(Ordering::Relaxed));
         let keys = match foot_keys {
             1 | 2 if crate::padmenu::active() => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   A {}   B {}   Y {}   RB + \u{2190} {}", tr("Move"), tr("Change"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
             2 => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   Bksp {}   Tab {}   {close} {}", tr("Move"), tr("Change"), tr("Back"), tr("Search"), tr("Close")),
+            3 if crate::padmenu::active() => format!("A {}   B {}", tr("OK"), tr("Cancel")),
+            3 => format!("{}   Enter {}   Esc {}", tr("Type"), tr("OK"), tr("Cancel")),
             1 => format!("\u{2191}\u{2193} {}   \u{2192} {}   \u{2190} {}   Tab {}   {close} {}", tr("Move"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
             _ => format!("{}   \u{2191}\u{2193} {}   Enter {}   Esc {}", tr("Type to search"), tr("Move"), tr("Run"), tr("Cancel")),
         };
@@ -2158,14 +3205,13 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
     }
 }
 
+const VALUE_W: i32 = 170;
+const VALUE_ROOM: usize = 38;
+const HINT_LINE: i32 = 58;
+
 const SLIDER_VALUE: i32 = 118;
 const SLIDER_BAR: i32 = 64;
 
-/// The banner is one picture for as long as it is up (six seconds for a prompt, three for a toast),
-/// but the overlay window ticks every 50 ms: rendering it anew each tick was a device context, three
-/// fonts, two bitmaps and an UpdateLayeredWindow twenty times a second, which the game feels as a
-/// hitch the moment a prompt appears. Painted once per text, key set and height instead, and `draw`
-/// uploads it again only when the picture or its place on screen changed.
 fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     static FRAME: Mutex<Option<(String, bool, i32, Option<(i32, i32, Arc<Vec<u32>>)>)>> = Mutex::new(None);
     let id = format!("{text}\u{1}{}\u{1}{}\u{1}{}", KEY_ACT.load(Ordering::Relaxed), KEY_OPEN.load(Ordering::Relaxed), crate::lang::code());
@@ -2182,7 +3228,7 @@ fn paint_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<
     unsafe {
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
         let s = |v: i32| (v as f32 * k).round() as i32;
-        let (w, h) = (s(if keys { 470 } else { 380 }), s(52));
+        let (w, h) = (s(if keys { 470 } else { (36 + text.chars().count() as i32 * 10).max(380) }), s(52));
         let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
         let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -2272,9 +3318,6 @@ fn dial_colour(f: f32) -> u32 {
     ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
-/// What is the same on every tick at one size: the distance of every pixel from the centre, its
-/// angle as a fraction of the dial and the dial colour there. A hypot, an atan2 and two colour
-/// mixes per pixel were most of the gauge's cost per tick; they are worked out once per size and kept.
 struct Dial {
     w: i32,
     r0: f32,
@@ -2381,8 +3424,6 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
     let (vx, vy) = (nx - cx, -(ny - cy));
     let len2 = vx * vx + vy * vy;
     let half = s(2.2) + 0.5;
-    // The needle runs from a little behind the centre to its tip. A pixel outside the box around
-    // those two points, widened by half the needle's width, is further than that from all of it.
     let (sx, sy) = ((cx - vx * 0.12).min(nx) - half, (cy + vy * 0.12).min(ny) - half);
     let (ex, ey) = ((cx - vx * 0.12).max(nx) + half, (cy + vy * 0.12).max(ny) + half);
     let (x0, x1) = ((sx.floor() as i32 - 1).max(0), (ex.ceil() as i32 + 1).min(w - 1));
@@ -2440,20 +3481,25 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let open = MENU.lock().unwrap().open;
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
+        let line = (!open && banner.is_none()).then(crate::toggles::info_line).flatten();
         let frame = if open {
             render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
         } else if let Some((t, keys)) = banner {
             render_prompt(client_h, &t, keys)
         } else {
-            gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+            let dial = gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).map(|(w, hh, px)| (w, hh, Arc::new(px)));
+            let line = line.as_ref().and_then(|t| render_prompt(client_h, t, false));
+            match (dial, line) {
+                (Some(d), Some(l)) => Some(stack(&d, &l)),
+                (d, l) => d.or(l),
+            }
         };
         let Some((w, hh, pixels)) = frame else { return };
         let m = (client_h as f32 / 1080.0 * 48.0) as i32;
         let c = CORNER.load(Ordering::Relaxed) % 4;
-        let c = if gauge.is_some() { 3 } else { c };
+        let c = if gauge.is_some() || line.is_some() { 3 } else { c };
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
         let size = SIZE { cx: w, cy: hh };
-        // A layered window keeps the picture it was given: upload a new one or a new place only.
         let mut uploaded = UPLOADED.lock().unwrap();
         if uploaded.as_ref().is_some_and(|(p, at, sz)| Arc::ptr_eq(p, &pixels) && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)) {
             return;
@@ -2481,6 +3527,18 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
+}
+
+fn stack(top: &(i32, i32, Arc<Vec<u32>>), low: &(i32, i32, Arc<Vec<u32>>)) -> (i32, i32, Arc<Vec<u32>>) {
+    let (w, h) = (top.0.max(low.0), top.1 + low.1);
+    let mut px = vec![0u32; (w * h) as usize];
+    for (y0, (pw, ph, p)) in [(0, top), (top.1, low)] {
+        for y in 0..*ph {
+            let at = ((y0 + y) * w + w - pw) as usize;
+            px[at..at + *pw as usize].copy_from_slice(&p[(y * pw) as usize..((y + 1) * pw) as usize]);
+        }
+    }
+    (w, h, Arc::new(px))
 }
 
 pub fn snapshot(name: &str, client_h: i32) -> String {
@@ -2560,29 +3618,26 @@ pub fn remote(what: &str) -> String {
         "pgdn" => Key::Jump(10),
         "home" => Key::Jump(i32::MIN),
         "end" => Key::Jump(i32::MAX),
+        "rename" => Key::Rename,
+        t if t.starts_with("type:") => {
+            KEYS.lock().unwrap().extend(t[5..].chars().map(|c| if c == '\u{8}' { Key::Bksp } else { Key::Char(c) }));
+            return what.into();
+        }
         _ => return "menu open|close|up|down|left|right|back|enter|run|tab|esc|bksp|pgup|pgdn|home|end|rows|search <text>|shot [name] [height]".into(),
     };
     KEYS.lock().unwrap().push_back(key);
     what.into()
 }
 
-/// How often the overlay window looks at the game while it has something to show, and how often
-/// while it has not: in between those slower ticks the game thread wakes it (see `wake`).
 const TICK: u32 = 50;
 const IDLE_TICK: u32 = 100;
-/// The message `wake` posts to the overlay window.
 const WM_WAKE: u32 = WM_APP + 1;
-/// Whether the overlay window is on [`TICK`]; it drops to [`IDLE_TICK`] on the first tick with nothing to show.
 static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
 fn showing(open: bool) -> bool {
-    open || closed_banner().is_some() || crate::toggles::gauge().is_some()
+    open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::toggles::info_line().is_some()
 }
 
-/// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
-/// notice an opened menu or a new prompt up to that late, which is too slow for a key press.
-/// Posted once per stretch of having something to show, not on every tick.
 fn wake(open: bool) {
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !showing(open) {
@@ -2616,8 +3671,6 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     draw(h, o, r.right, r.bottom);
                     ShowWindow(h, SW_SHOWNOACTIVATE);
                 } else {
-                    // Nothing to show any more: look at the game less often until `wake` is
-                    // posted or one of those ticks finds something again.
                     if FAST.swap(false, Ordering::Relaxed) {
                         SetTimer(h, 1, IDLE_TICK, None);
                     }
@@ -2683,6 +3736,25 @@ pub fn remove() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prop_parts_and_search() {
+        let mut t = String::from("# header\n");
+        for k in 0..450 {
+            t += &format!("{k:016x}\tprop_{k:03}\t1.00\tFood\n");
+        }
+        t += "ffff\tchair_red\t0.50\tFurniture\nffff\tdup\t1\tFurniture\n";
+        let v = super::prop_entries(&t);
+        assert_eq!(v.len(), 451);
+        let furn = v.iter().find(|e| e.name == "chair_red").unwrap();
+        assert_eq!(furn.path, ["Furniture", "chair_red"]);
+        let food: Vec<_> = v.iter().filter(|e| e.path[0] == "Food").collect();
+        assert_eq!(food[0].path[1], "1: prop_000 \u{2026} prop_199");
+        assert_eq!(food[449].path[1], "3: prop_400 \u{2026} prop_449");
+        assert_eq!(super::prop_search(&v, "furn RED").len(), 1);
+        assert_eq!(super::prop_search(&v, "prop").len(), 100);
+        assert!(super::prop_search(&v, "  ").is_empty());
+    }
+
     use super::*;
 
     #[test]
@@ -2701,8 +3773,19 @@ mod tests {
     fn menu_pngs() {
         let dir = std::path::PathBuf::from(std::env::var("WS_SHOT_DIR").unwrap_or(".".into()));
         crate::lang::set_code(&std::env::var("WS_SHOT_LANG").unwrap_or_default());
-        for (name, section, row) in [("menu-player", 0, Row::Action(26)), ("menu-vehicles", 2, Row::Section(14)), ("menu-slider", 0, Row::Action(43)), ("menu-world-slider", 5, Row::Action(41))] {
-            go_to(&mut MENU.lock().unwrap(), Some(section), row);
+        let shots = [("menu-player", 0, Row::Action(26)), ("menu-vehicles", 2, Row::Section(14)), ("menu-values", 28, Row::Num(crate::values::GAME_SPEED)), ("menu-world-slider", 5, Row::Action(41)), ("menu-all-values", ALL_VALUES, Row::Section(28))];
+        for (name, section, row) in shots.into_iter().chain([("menu-fine", 27, Row::Fine(0)), ("menu-entry", 27, Row::Fine(2))]) {
+            {
+                let mut m = MENU.lock().unwrap();
+                go_to(&mut m, Some(section), row.clone());
+                if let Row::Fine(k) = row {
+                    open_fine(&mut m, crate::values::FLY);
+                    *m.sel.last_mut().unwrap() = k;
+                    if k == 2 {
+                        open_entry(&mut m, "Noclip / fly speed (m/s)".into(), "12.5".into(), Want::Num(crate::values::FLY));
+                    }
+                }
+            }
             let (w, h, px) = render(1080).unwrap();
             let rgb: Vec<u8> = px.iter().flat_map(|p| {
                 let a = p >> 24;
@@ -2715,19 +3798,52 @@ mod tests {
 
     #[test]
     fn sections_nest_and_keep_every_row() {
-        let old = [26, 29, 51, 28, 103, 116, 132, 133, 129, 135, 136, 123, 43, 83, 84, 76, 77, 78, 138, 139, 81, 82, 50, 65, 79, 119, 120, 104, 101, 118, 102, 49, 27, 100, 110, 137, 124, 23, 24, 25, 109, 117, 52, 126, 64, 45, 46, 44, 63, 47, 66, 48, 61, 57, 58, 59, 54, 2, 10, 3, 40, 67, 68, 69, 70, 131, 4, 11, 71, 72, 22, 34, 20, 21, 32, 30, 36, 37, 38, 121, 111, 112, 107, 113, 39, 19, 33, 14, 15, 18, 16, 17, 12, 55, 56, 41, 122, 31, 115, 114, 105, 106, 134, 75, 73, 74, 0, 1, 53, 62, 128, 127, 9, 5, 6, 7, 13, 130, 35, 60];
+        let old = [26, 29, 51, 28, 103, 116, 132, 133, 129, 135, 136, 123, 43, 83, 84, 76, 77, 78, 138, 139, 81, 82, 50, 65, 79, 119, 120, 104, 101, 118, 102, 49, 27, 100, 110, 137, 124, 23, 24, 25, 109, 117, 52, 126, 64, 45, 46, 44, 63, 47, 66, 48, 61, 57, 58, 59, 54, 2, 10, 3, 40, 67, 68, 69, 70, 131, 4, 11, 71, 72, 22, 34, 20, 21, 32, 30, 36, 37, 38, 121, 111, 112, 107, 113, 39, 19, 33, 14, 15, 18, 16, 17, 12, 55, 56, 41, 122, 31, 115, 105, 106, 134, 75, 73, 74, 0, 1, 53, 62, 128, 127, 9, 5, 6, 7, 13, 130, 35, 60];
         let all: Vec<usize> = SECTIONS.iter().flat_map(|x| x.2.iter().copied()).collect();
-        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41, TOGGLE + crate::toggles::HIDE_PROMPTS].iter().all(|i| all.contains(i)));
+        let old: Vec<usize> = old.into_iter().filter(|i| ![43, 56, 14, 15, 19, 33, 47, 66].contains(i)).collect();
+        assert!(all.contains(&202));
+        assert!([NUMBER + crate::values::FLY, NUMBER + crate::values::ESP_RANGE, NUMBER + crate::values::GAME_SPEED].iter().all(|i| all.contains(i)));
+        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175].iter().all(|i| all.contains(i)));
         assert!(old.iter().all(|i| all.contains(i)), "{:?}", old.iter().filter(|i| !all.contains(i)).collect::<Vec<_>>());
         assert!((0..TOP).all(|k| parent(k).is_none()));
-        assert!((TOP..SECTIONS.len()).all(|k| all.iter().filter(|&&i| i == SUB + k).count() == 1 && chain(k)[0] < TOP));
+        let own: Vec<usize> = SECTIONS.iter().enumerate().filter(|x| x.0 != ALL_VALUES).flat_map(|x| x.1.2.iter().copied()).collect();
+        assert!((TOP..SECTIONS.len()).all(|k| own.iter().filter(|&&i| i == SUB + k).count() == 1 && chain(k)[0] < TOP));
+        assert_eq!((parent(27), parent(28), parent(ALL_VALUES)), (Some(0), Some(5), Some(11)));
+        assert!([(0, 27), (5, 28), (11, ALL_VALUES), (20, 31)].iter().all(|&(s, k)| SECTIONS[s].2.last() == Some(&(SUB + k))));
         assert_eq!(chain(15), [2, 15]);
         assert_eq!(SECTIONS[15].0, "Vehicle tuning");
         assert_eq!((SECTIONS[MONEY].0, SECTIONS[24].0, parent(24)), ("Money", "Keys", Some(11)));
         assert_eq!((SECTIONS[2].0, SECTIONS[6].0), ("Vehicles", "Police"));
-        assert!([43, 105, 106, 143, 41, 55, 56, 46, 66, 83, 84, 52, 31, 12, 64].iter().all(|i| all.contains(i) || *i == 42));
+        assert!([105, 106, 143, 41, 55, 46, 83, 84, 52, 31, 12, 64].iter().all(|i| all.contains(i) || *i == 42));
         assert_eq!((step1(0, 4, true), step1(0, 4, false), step1(4, 4, true), step1(1, 4, false), step1(3, 4, false)), (1, 4, 1, 4, 2));
         assert!(slider(29).is_none() && slider(31) == Some((None, HOURS)));
+    }
+
+    #[test]
+    fn names_values_and_search() {
+        set_name(Named::Look, 2, "Beach");
+        assert_eq!(named(Named::Look, 2, "Look 3".into()), "Beach");
+        assert_eq!(named(Named::Look, 2, "Look 3: empty".into()), "Look 3: empty");
+        set_name(Named::Look, 2, "Look 3");
+        assert_eq!(name(Named::Look, 2), None);
+        set_name(Named::Place, 0, "Home=x");
+        assert_eq!(names_to_settings(), "name.slot1=Homex
+");
+        names_from_settings("name.person4=Bob
+other=1
+");
+        assert_eq!(named(Named::Person, 3, "Person 4: cs_bob".into()), "Bob: cs_bob");
+        let mut m = MENU.lock().unwrap();
+        rebuild(&mut m);
+        let f = m.index.iter().find(|f| matches!(f.row, Row::Num(i) if i == crate::values::FLY)).map(|f| f.section);
+        assert_eq!(f, Some(Some(27)));
+        open_fine(&mut m, crate::values::ESP_RANGE);
+        assert!(matches!(m.rows.as_slice(), [Row::Fine(0), Row::Fine(1), Row::Fine(2), Row::Fine(3)]));
+        assert_eq!(row_label(&m, &Row::Fine(1)), "Step: 10");
+        m.fine = None;
+        go_to(&mut m, Some(ALL_VALUES), Row::Section(27));
+        activate(&crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] }, &mut m, Row::Section(27), false);
+        assert_eq!((m.section, m.trail.last().copied()), (Some(27), Some(Some(ALL_VALUES))));
     }
 
     #[test]
@@ -2763,14 +3879,49 @@ mod tests {
         v.extend(SECTIONS.iter().flat_map(|s| [s.0, s.1]));
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
+        v.extend(crate::values::english());
+        v.extend(["Field of view", "Reset field of view", "Hide me", "Game speed", "Stop time", "Reset speed", "Unstick me"]);
+        v.extend(toggles::GRAPHICS.iter().map(|g| g.0).chain(["Reset colours", "Colours back to the game's"]));
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS));
-        v.extend(PEOPLE_GROUPS.iter().map(|g| g.1).chain(["Unnamed"]));
+        v.extend(PEOPLE_WORDS);
+        v.extend(crate::people::GUARD_PRESETS.iter().map(|p| p.0).filter(|n| !n.contains("Mandy") && !n.contains("Vicki")).chain(["woman", "Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", "Pick from every model", "Bodyguards invincible", "Presets", "One bodyguard each: soldier, SWAT, Mandy, Vicki, both, bear, panther, attack dog, alligator", "Bodyguards added:"]));
         v.extend(["game"].into_iter().chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
-        v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
+        v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
-            let m = MENU.lock().unwrap();
-            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).map(Row::Action));
+            let mut m = MENU.lock().unwrap();
+            let was = m.cars.replace((160, Vec::new()));
+            v.extend([help_en(&m, &Row::Car(0)), help_en(&m, &Row::Car(1)), help_en(&m, &Row::Car(2)), help_en(&m, &Row::Car(3))]);
+            m.cars = Some((172, Vec::new()));
+            v.extend([help_en(&m, &Row::Car(0)), help_en(&m, &Row::Car(1)), help_en(&m, &Row::Car(2))]);
+            m.cars = Some((173, Vec::new()));
+            v.push(help_en(&m, &Row::Car(0)));
+            m.cars = Some((175, Vec::new()));
+            v.push(help_en(&m, &Row::Car(0)));
+            m.cars = Some((181, Vec::new()));
+            v.extend([help_en(&m, &Row::Car(0)), help_en(&m, &Row::Car(1)), help_en(&m, &Row::Car(2)), help_en(&m, &Row::Car(3))]);
+            m.cars = Some((182, Vec::new()));
+            v.push(help_en(&m, &Row::Car(0)));
+            v.extend(crate::shape::english());
+            v.extend(crate::custom::english());
+            v.extend(crate::music::english());
+            v.extend(["Flying car", "Flying car:", "Flying car: on (drive fast, hold the throttle, pull back)"]);
+            v.extend(crate::emote::GROUPS);
+            m.cars = was;
+            let was = m.at.replace(Kind::Wardrobe);
+            v.push(help_en(&m, &Row::Leaf(0)));
+            m.at = Some(Kind::Weapon);
+            v.push(help_en(&m, &Row::Leaf(0)));
+            m.at = was;
+            v.extend(crate::weapons::KINDS.iter().map(|k| k.1).chain(crate::weapons::FUN_KINDS.iter().map(|k| k.0)).chain(["All weapons", "Special variants", "Variant", "Stock"]).chain(crate::weapons::CATEGORIES.iter().map(|c| c.1)));
+            v.extend(crate::outfit::WORDS);
+            v.extend(PROP_GROUPS);
+            v.extend(crate::maps::english());
+            v.extend(crate::npcs::english());
+            v.extend(crate::animal::english());
+            v.extend(crate::owned::english());
+            v.extend(["Mixed", "Mixed (each guard his own)"]);
+            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270]).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
             }
@@ -2810,6 +3961,15 @@ mod tests {
     }
 
     #[test]
+    fn person_names() {
+        assert_eq!(super::person_name("cs_mandy", 1), "Mandy");
+        assert_eq!(super::person_name("s_m_x_aa_navycombat_00", 1), "Navycombat");
+        assert_eq!(super::person_name("a_f_o_aa_retireeparty_swim_mixed_mid_01", 1), "Retireeparty swim mid 2");
+        assert_eq!(super::person_name("g_m_m_cmp_chop_grd_00", 1), "Cmp chop grd");
+        assert_eq!(super::person_name("?", 0xab), "00000000000000ab");
+    }
+
+    #[test]
     fn every_language_has_every_string() {
         let keys = english_keys();
         let mut missing = Vec::new();
@@ -2827,6 +3987,38 @@ mod tests {
         }
         assert!(missing.is_empty(), "translate every new string into every language:
 {}", missing.join("
+"));
+    }
+
+    fn no_language_keeps_a_gone_string() {
+        fn sources(dir: &std::path::Path, out: &mut String) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push_str(&std::fs::read_to_string(&p).unwrap_or_default());
+                }
+            }
+        }
+        let mut exported = String::new();
+        sources(&translations_dir().join("../core/src"), &mut exported);
+        let mut keys = english_keys();
+        keys.extend(exported.lines().flat_map(|l| l.split('"').skip(1).step_by(2)).map(String::from));
+        let mut stale = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if !name.ends_with(".toml") || name == "en.toml" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let gone: Vec<&str> = text.lines().filter(|l| l.starts_with('"')).filter_map(|l| l[1..].split('"').next()).filter(|k| !k.contains('\\') && !keys.contains(*k)).collect();
+            if !gone.is_empty() {
+                stale.push(format!("{name}: {} not in the code: {gone:?}", gone.len()));
+            }
+        }
+        assert!(stale.is_empty(), "take these out of every language (the code no longer has them):
+{}", stale.join("
 "));
     }
 

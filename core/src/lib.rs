@@ -14,24 +14,40 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
     })
 }
 
+mod animal;
 mod body;
 mod build;
 mod car;
 mod character;
+mod custom;
+mod darner;
 mod esp;
+mod flycar;
+mod fov;
+mod speed;
+mod sky;
+mod hide;
+mod unstick;
+mod emote;
+mod events;
 mod game;
 mod garage;
 mod gamethread;
 mod hotkey;
 mod scriptthread;
+mod shape;
 mod settings;
 mod scriptspawn;
 mod jiggle;
 mod lang;
+mod maps;
 mod locate;
 mod log;
 mod mem;
 mod menu;
+mod npcs;
+mod owned;
+mod music;
 mod mission;
 mod natives;
 mod outfit;
@@ -44,9 +60,12 @@ mod shot;
 mod spawn;
 mod swap;
 mod toggles;
+mod values;
+mod vehicle;
 mod vmhook;
 mod wallet;
 mod wanted;
+mod weapons;
 mod world;
 
 use std::path::PathBuf;
@@ -56,7 +75,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F5, VK_F11, VK_F12, VK_SHIFT};
 
-static STOP: AtomicBool = AtomicBool::new(false);
+pub(crate) static STOP: AtomicBool = AtomicBool::new(false);
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 pub(crate) fn pressed(vk: u16) -> bool {
@@ -101,12 +120,21 @@ pub extern "C" fn ws_stop() {
     wallet::restore();
     toggles::shutdown();
     toggles::vignette_off();
+    fov::remove();
+    weapons::remove();
+    vehicle::stop();
+    music::stop();
+    hide::remove();
+    speed::remove();
+    mission::set_opening(false);
     padmenu::stop();
     menu::remove();
     esp::remove();
-    spawn::cancel();
+    events::remove();
     spawn::release_all();
     outfit::release_kits();
+    outfit::forget();
+    shape::remove();
     scriptthread::remove();
     gamethread::remove();
     jiggle::remove();
@@ -138,28 +166,35 @@ fn run() {
     }
     settings::load(&g);
     props::load();
+    player::install(&g);
+    weapons::install(&g);
+    vehicle::install(&g);
+    people::adopt(&g);
 
     let mut prev: Option<Vec<u8>> = None;
     let (mut f5, mut f11, mut f12) = (false, false, false);
     let mut fp = false;
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
+            events::dispatch(&g);
             menu::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
             wanted::tick(&g);
             wallet::tick(&g);
             toggles::run_tick(&g);
+            music::tick();
             world::traffic_tick(&g);
             world::chaos_tick(&g);
             player::tick(&g);
             settings::save();
         });
         let now_fp = guard("first person hotkey", hotkey::down);
-        if now_fp && !fp {
-            toggles::toggle(toggles::FIRST_PERSON);
+        if let (Some(by), false) = (now_fp, fp) {
+            let on = toggles::toggle(toggles::FIRST_PERSON);
+            log!("first person {} by the {by}", if on { "on" } else { "off" });
         }
-        fp = now_fp;
+        fp = now_fp.is_some();
         let dev = log::dev();
         let (n5, n11) = (dev && pressed(VK_F5), dev && pressed(VK_F11));
         if n11 && !f11 {

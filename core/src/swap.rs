@@ -21,6 +21,7 @@ const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2;
+const SET_ENTITY_INVINCIBLE: u64 = 0x3BD9_0347_5A3C_78C9;
 const GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS: u64 = 0x4F1E_D7B7_E766_0CD7;
 const SET_ENTITY_COORDS: u64 = crate::scriptthread::SET_ENTITY_COORDS;
 
@@ -43,6 +44,16 @@ pub(crate) fn busy(me: [u64; 2]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub(crate) fn played_character() -> u32 {
+    crate::scriptthread::call(|| {
+        let me = native(PLAYER_PED_ID, &[])?;
+        let i = native(GET_PERSCHAR_INDEX_FROM_PED_INDEX, &[me[0], me[1]]).filter(|r| r[0] != 0)?;
+        native(GET_PERSCHAR_INFO_HASH, &[i[0], i[1]]).map(|r| r[0] as u32)
+    })
+    .flatten()
+    .unwrap_or(0)
 }
 
 fn story_character(p: [u64; 2]) -> bool {
@@ -84,13 +95,17 @@ pub fn play_nearest(g: &Game) -> String {
     let Some(at) = crate::game::world_position(me_e) else { return tr("no player").into() };
     let mut near: Vec<(f32, u64)> = crate::people::peds_near(g, me_e, at, 10.0).into_iter().filter_map(|e| crate::game::world_position(e).map(|q| ((q[0] - at[0]).hypot(q[1] - at[1]), e))).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    play_from(g, near.into_iter().map(|x| x.1).collect(), tr("nobody within 10 m"))
+}
+
+pub fn play_from(g: &Game, near: Vec<u64>, none: &str) -> String {
     let base = g.base;
     let r = crate::scriptthread::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         if let Some(why) = busy(me) {
             return Some(Err(why.to_string()));
         }
-        let p = near.into_iter().map(|(_, e)| crate::scriptthread::handle_of(base, e)).find(|&p| {
+        let p = near.into_iter().map(|e| crate::scriptthread::handle_of(base, e)).find(|&p| {
             p[0] != 0 && yes(DOES_ENTITY_EXIST, &p) && !yes(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]) && yes(IS_PED_HUMAN, &p) && !story_character(p)
         })?;
         Some(if become_ped(me, p) { Ok(me) } else { Err(tr("the game did not switch").to_string()) })
@@ -103,7 +118,7 @@ pub fn play_nearest(g: &Game) -> String {
             tr("you are them now (Back to yourself to return)").into()
         }
         Some(Err(e)) => e,
-        None => tr("nobody within 10 m").into(),
+        None => none.into(),
     }
 }
 
@@ -111,11 +126,29 @@ pub fn play_as(g: &Game, key: u64, name: &str) -> String {
     if ORIGINAL.lock().unwrap().is_some() {
         return tr("go back to yourself first").into();
     }
+    play_spawned(g, name, |g| crate::people::spawn_story(g, key))
+}
+
+pub fn play_animal(g: &Game, key: u64, name: &str) -> String {
+    if is_borrowed() {
+        let r = back_to_me();
+        if is_borrowed() {
+            return r;
+        }
+    }
+    play_spawned(g, name, |g| {
+        crate::people::spawn_beside(g, key).inspect(|&p| {
+            crate::scriptthread::call(move || native(SET_ENTITY_INVINCIBLE, &[p[0], p[1], 1]));
+        })
+    })
+}
+
+fn play_spawned(g: &Game, name: &str, spawn: impl FnOnce(&Game) -> Result<[u64; 2], String>) -> String {
     let why = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).and_then(|r| busy([r[0], r[1]]))).flatten();
     if let Some(why) = why {
         return why.into();
     }
-    let p = match crate::people::spawn_story(g, key) {
+    let p = match spawn(g) {
         Ok(p) => p,
         Err(e) => return format!("{name}: {e}"),
     };
@@ -143,6 +176,10 @@ pub fn play_as(g: &Game, key: u64, name: &str) -> String {
 
 pub fn is_borrowed() -> bool {
     ORIGINAL.lock().unwrap().is_some()
+}
+
+pub fn not_human() -> bool {
+    crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).is_some_and(|r| !yes(IS_PED_HUMAN, &[r[0], r[1]]))) == Some(true)
 }
 
 pub fn back_to_me() -> String {

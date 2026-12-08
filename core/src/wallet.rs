@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn walks_items() {
         use crate::garage::Item;
-        let it = |ptr, hash, parent, slot| Item { ptr, hash, parent, slot };
+        let it = |ptr, hash, parent, slot| Item { ptr, hash, parent, slot, key: [0; 16] };
         let all = [it(1, 0x48C5_8E62, 0, 0), it(2, 0x4F31_C2D3, 1, CHARACTER_SLOTS[1]), it(3, 0x7B78_A969, 2, 0), it(4, 0xED7F_9A66, 3, 0), it(5, CASH, 4, SLOT), it(6, BANKS, 1, 0), it(7, ACCOUNT, 6, 0), it(8, CASH, 7, BANK_SLOT), it(9, CASH, 6, BANK_SLOT)];
         assert_eq!(character_of(&all, 4), Some(1));
         assert_eq!(character_of(&all, 7), None);

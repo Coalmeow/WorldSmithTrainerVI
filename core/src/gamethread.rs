@@ -20,6 +20,9 @@ extern "system" fn on_tick() {
     if OPEN.load(Ordering::SeqCst) && crate::toggles::FIRST_PERSON_ON.load(Ordering::Relaxed) {
         crate::guard("first person", || crate::toggles::request_view(2));
     }
+    if OPEN.load(Ordering::SeqCst) {
+        crate::guard("stop time", crate::speed::game_frame);
+    }
     if OPEN.load(Ordering::SeqCst)
         && let Ok(mut q) = QUEUE.try_lock()
         && !q.is_empty()

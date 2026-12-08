@@ -23,6 +23,10 @@ static SCALED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static AT: AtomicU64 = AtomicU64::new(0);
 static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static FACTOR: [AtomicU32; 2] = [AtomicU32::new(0x3f80_0000), AtomicU32::new(0x3f80_0000)];
+static SIDE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+pub fn tune(k: usize) -> f32 {
+    f32::from_bits(if k < 2 { FACTOR[k].load(Ordering::Relaxed) } else { SIDE.load(Ordering::Relaxed) })
+}
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static KIND: Mutex<Option<HashMap<u64, u8>>> = Mutex::new(None);
 
@@ -34,11 +38,28 @@ struct Saved {
 }
 
 fn scaled(w: f32, f: f32) -> Option<f32> {
-    (w.is_finite() && (0.0..=1.0).contains(&w)).then(|| (w * f).clamp(0.0, 3.0))
+    (w.is_finite() && (0.0..=1.0).contains(&w)).then(|| (w * f).clamp(0.0, 50.0))
 }
 
-fn lateral(g: f32, f: f32) -> Option<f32> {
-    (g.is_finite() && (0.0..=16.0).contains(&g)).then_some(g * f.sqrt())
+fn lateral(g: f32, s: f32) -> Option<f32> {
+    (g.is_finite() && (0.0..=16.0).contains(&g)).then_some(g * s)
+}
+
+fn preset(p: usize, k: usize) -> (f32, f32) {
+    let f = FACTORS[k];
+    match p {
+        0 => (f, 1.0),
+        _ if f > 1.0 => (1.0 + (f - 1.0) * 0.5, f.sqrt()),
+        _ => (f, 1.0),
+    }
+}
+
+fn preset_now(p: usize) -> Option<usize> {
+    let close = |a: f32, b: f32| (a - b).abs() < 0.005;
+    (0..LEVELS[p]).find(|&k| {
+        let (a, s) = preset(p, k);
+        close(a, tune(p)) && (p == 0 || close(s, tune(2)))
+    })
 }
 
 fn classify(list: impl IntoIterator<Item = u32>, sec: u32, butt: [Option<u32>; 2]) -> u8 {
@@ -55,30 +76,48 @@ fn classify(list: impl IntoIterator<Item = u32>, sec: u32, butt: [Option<u32>; 2
 }
 
 pub fn label(p: usize) -> String {
-    format!("{}: {}", tr(PART[p]), tr(NAMES[LEVEL[p].load(Ordering::Relaxed) % NAMES.len()]))
+    format!("{}: {}", tr(PART[p]), preset_now(p).map_or(tr("Custom"), |k| tr(NAMES[k])))
 }
 
 pub fn cycle(g: &Game, p: usize) -> String {
-    set(g, p, (LEVEL[p].load(Ordering::Relaxed) + 1) % LEVELS[p]);
+    set(g, p, preset_now(p).map_or(GAME, |k| (k + 1) % LEVELS[p]));
     label(p)
 }
 
 pub const LEVELS: [usize; 2] = [6, 5];
 
 pub fn prev(g: &Game, p: usize) -> String {
-    set(g, p, (LEVEL[p].load(Ordering::Relaxed) + LEVELS[p] - 1) % LEVELS[p]);
+    set(g, p, preset_now(p).map_or(GAME, |k| (k + LEVELS[p] - 1) % LEVELS[p]));
     label(p)
 }
 
 pub fn set(g: &Game, p: usize, k: usize) {
     let k = k.min(LEVELS[p] - 1);
-    LEVEL[p].store(k, Ordering::Relaxed);
-    FACTOR[p].store(FACTORS[k].to_bits(), Ordering::SeqCst);
+    let (a, side) = preset(p, k);
+    FACTOR[p].store(a.to_bits(), Ordering::SeqCst);
+    if p == 1 {
+        SIDE.store(side.to_bits(), Ordering::SeqCst);
+    }
+    apply(g);
+}
+
+pub fn set_tune(g: &Game, k: usize, v: f32) {
+    let v = if v.is_finite() { v.max(0.0) } else { 1.0 };
+    if k < 2 { FACTOR[k].store(v.to_bits(), Ordering::SeqCst) } else { SIDE.store(v.to_bits(), Ordering::SeqCst) }
+    apply(g);
+}
+
+fn apply(g: &Game) {
+    for p in 0..2 {
+        if let Some(k) = preset_now(p) {
+            LEVEL[p].store(k, Ordering::Relaxed);
+        }
+    }
     if AT.load(Ordering::SeqCst) != 0 {
         let [c, b] = SCALED.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
         log!("body physics: scaled {c} chest and {b} butt node calls since the last change");
     }
-    if LEVEL.iter().all(|l| l.load(Ordering::Relaxed) == GAME) {
+    if (0..3).all(|k| tune(k) == 1.0) {
         unhook();
     } else if AT.load(Ordering::SeqCst) == 0 {
         install(g);
@@ -142,7 +181,8 @@ extern "system" fn detour(node: u64, a2: u64, a3: u64, a4: u64, ctx: u64) -> u64
 
 fn before(node: u64, ctx: u64) -> Option<Saved> {
     let f = FACTOR.each_ref().map(|a| f32::from_bits(a.load(Ordering::Relaxed)));
-    if f == [1.0, 1.0] || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) || !ptr_ok(node) {
+    let side = f32::from_bits(SIDE.load(Ordering::Relaxed));
+    if (f == [1.0, 1.0] && side == 1.0) || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) || !ptr_ok(node) {
         return None;
     }
     let n = read_bytes(node, 0x140)?;
@@ -170,18 +210,18 @@ fn before(node: u64, ctx: u64) -> Option<Saved> {
         1 => f[1],
         _ => return None,
     };
-    if f == 1.0 {
+    let side = if kind == 1 { side } else { 1.0 };
+    if f == 1.0 && side == 1.0 {
         return None;
     }
-    let fw = if kind == 1 && f > 1.0 { 1.0 + (f - 1.0) * 0.5 } else { f };
     let old = u32::from_le_bytes(n[0xcc..0xd0].try_into().unwrap());
-    let new = scaled(f32::from_bits(old), fw)?.to_bits();
+    let new = scaled(f32::from_bits(old), f)?.to_bits();
     let at = node + 0xcc;
     unsafe { &*(at as *const AtomicU32) }.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).ok()?;
     SCALED[usize::from(kind == 1)].fetch_add(1, Ordering::Relaxed);
     let mut s = Saved { w: Some((at, old, new)), ..Saved::default() };
-    if kind == 1 && f > 1.0 {
-        boost_sideways(&n, f, &mut s);
+    if side != 1.0 {
+        boost_sideways(&n, side, &mut s);
     }
     Some(s)
 }
@@ -270,7 +310,7 @@ mod tests {
         assert_eq!(scaled(0.6, 0.0), Some(0.0));
         assert_eq!(scaled(0.6, 0.5), Some(0.3));
         assert_eq!(scaled(0.5, 4.0), Some(2.0));
-        assert_eq!(scaled(1.0, 6.0), Some(3.0));
+        assert_eq!(scaled(1.0, 60.0), Some(50.0));
         assert_eq!(scaled(1.5, 2.0), None);
         assert_eq!(scaled(-0.1, 2.0), None);
         assert_eq!(scaled(f32::NAN, 2.0), None);
@@ -278,8 +318,11 @@ mod tests {
 
     #[test]
     fn sideways_gain_and_parts() {
-        assert_eq!(lateral(3.0, 4.0), Some(6.0));
-        assert_eq!(lateral(1.0, 2.25), Some(1.5));
+        assert_eq!(lateral(3.0, 2.0), Some(6.0));
+        assert_eq!(lateral(1.0, 1.5), Some(1.5));
+        assert_eq!((preset(0, GAME), preset(1, GAME)), ((1.0, 1.0), (1.0, 1.0)));
+        assert_eq!(preset(1, 4), (1.5, 2.0f32.sqrt()));
+        assert_eq!(preset(0, 0), (0.0, 1.0));
         assert_eq!(lateral(-1.0, 2.0), None);
         assert_eq!(lateral(100.0, 2.0), None);
         assert_eq!(lateral(f32::NAN, 2.0), None);
