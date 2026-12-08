@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 44] = [
+pub const NAMES: [&str; 45] = [
     "No reload",
     "No ragdoll",
     "No fall damage",
@@ -51,6 +51,7 @@ pub const NAMES: [&str; 44] = [
     "Anyone can die",
     "No black bars",
     "Vignette",
+    "Hide prompts",
 ];
 const AMMO: usize = 0;
 const RAGDOLL: usize = 1;
@@ -96,6 +97,9 @@ pub const RIOT: usize = 40;
 pub const ANYONE_DIES: usize = 41;
 const NO_BARS: usize = 42;
 pub const VIGNETTE_BIT: usize = 43;
+/// Off: the banner that offers the next step while the menu is closed (F6 acts on it). Nothing
+/// runs on the game's threads for it; `menu::watch` checks it.
+pub const HIDE_PROMPTS: usize = 44;
 pub static DEV_OFF: AtomicU32 = AtomicU32::new(0);
 pub const DEV_SPEEDO: u32 = 1;
 pub const DEV_ALPHA: u32 = 2;
