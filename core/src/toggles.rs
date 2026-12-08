@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 44] = [
+pub const NAMES: [&str; 45] = [
     "No reload",
     "No ragdoll",
     "No fall damage",
@@ -51,6 +51,7 @@ pub const NAMES: [&str; 44] = [
     "Anyone can die",
     "No black bars",
     "Vignette",
+    "Hide prompts",
 ];
 const AMMO: usize = 0;
 const RAGDOLL: usize = 1;
@@ -96,6 +97,9 @@ pub const RIOT: usize = 40;
 pub const ANYONE_DIES: usize = 41;
 const NO_BARS: usize = 42;
 pub const VIGNETTE_BIT: usize = 43;
+/// Off: the banner that offers the next step while the menu is closed (F6 acts on it). Nothing
+/// runs on the game's threads for it; `menu::watch` checks it.
+pub const HIDE_PROMPTS: usize = 44;
 pub static DEV_OFF: AtomicU32 = AtomicU32::new(0);
 pub const DEV_SPEEDO: u32 = 1;
 pub const DEV_ALPHA: u32 = 2;
@@ -357,15 +361,15 @@ pub fn set_weather(i: usize) -> String {
             native(SET_WEATHER_TYPE_FROZEN, &[0]);
             native(CLEAR_WEATHER_TYPE_PERSIST, &[]);
             native(CLEAR_OVERRIDE_WEATHER, &[]);
-            return format!("weather: {name}");
+            return format!("{}: {name}", tr("weather"));
         }
         let before = weather_now();
         let now = force_weather(ty);
         WEATHER_SEEN.store(now, Ordering::Relaxed);
         crate::log!("weather: {ty} set, the game reads {now:#x} (was {before:#x})");
-        if now == crate::garage::joaat(ty) || (now != before && now != 0) { format!("weather: {name}") } else { format!("weather: {name} did not take ({now:#x})") }
+        if now == crate::garage::joaat(ty) || (now != before && now != 0) { format!("{}: {name}", tr("weather")) } else { tr("weather: {name} did not take ({now})").replacen("{name}", name, 1).replacen("{now}", &format!("{now:#x}"), 1) }
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
 }
 
 /// Puts the picked weather back when the game has moved off it (missions, the weather cycle, a
