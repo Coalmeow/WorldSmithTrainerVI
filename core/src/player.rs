@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const DAMAGE_TYPES: i32 = 19;
 const INFINITE_STAMINA_FLAG: u32 = 540;
 const SET_ENTITY_INVINCIBLE: u64 = 0x3BD9_0347_5A3C_78C9;
-const SET_PED_INFINITE_AMMO_CLIP: u64 = 0x4943_58BE_0455_E1F9;
 const SET_PED_INFINITE_AMMO_ALL_WEAPONS: u64 = 0xB974_9640_0434_A90C;
 const SET_PED_CONFIG_FLAG: u64 = 0x40BE_3B9C_E6EC_01B3;
 const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
@@ -38,8 +37,77 @@ pub fn set_god(g: &Game, ped: u64, on: bool) {
     });
 }
 
+const GET_CURRENT_PED_WEAPON: u64 = 0x465F_E2AB_C578_1BB4;
+const GET_AMMO_IN_CLIP: u64 = 0x767F_0AE9_9870_FF7A;
+const SET_AMMO_IN_CLIP: u64 = 0x29A3_4B68_232D_56CB;
+
+const SET_PED_INFINITE_AMMO_CLIP: u64 = 0x4943_58BE_0455_E1F9;
+
+pub fn install(g: &Game) {
+    if let Ok(ped) = crate::game::player_ped(g) {
+        entity_cmd(g.base, ped, SET_PED_INFINITE_AMMO_CLIP, &[0]);
+    }
+    crate::events::on(g, crate::events::Event::PlayerShot, refill_clip);
+}
+
+pub fn refill_clip(g: &Game) {
+    if crate::toggles::is_on(crate::toggles::AMMO) {
+        top_up(g);
+    }
+}
+
+fn weapon_ref(key: &[u8; 16]) -> [u64; 4] {
+    let q0 = u64::from_le_bytes(key[..8].try_into().unwrap());
+    let q1 = u64::from_le_bytes(key[8..].try_into().unwrap());
+    [(q0 >> 32) | (q0 & 0xffff_ffff) << 32, (q1 >> 32) | (q1 & 0xffff_ffff) << 32, 0, 0]
+}
+
+pub fn top_up(g: &Game) -> String {
+    let cached = KEYS.lock().unwrap().clone();
+    match fill_held(cached) {
+        Ok(done) => done,
+        Err(held) if held != 0 => {
+            let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
+            let keys: Vec<[u8; 16]> = crate::garage::items(g, ped).into_iter().filter(|i| i.hash == held).map(|i| i.key).collect();
+            *KEYS.lock().unwrap() = (held, keys.clone());
+            fill_held((held, keys)).unwrap_or_else(|h| format!("{h:08x}: no item fills"))
+        }
+        Err(_) => "no weapon in hand".into(),
+    }
+}
+
+static KEYS: std::sync::Mutex<(u32, Vec<[u8; 16]>)> = std::sync::Mutex::new((0, Vec::new()));
+
+fn fill_held((cached, keys): (u32, Vec<[u8; 16]>)) -> Result<String, u32> {
+    crate::scriptthread::call(move || {
+        use crate::scriptthread::{native, PLAYER_PED_ID};
+        let Some(p) = native(PLAYER_PED_ID, &[]) else { return Err(0) };
+        let mut w = [0u64; 4];
+        let held = native(GET_CURRENT_PED_WEAPON, &[p[0], p[1], w.as_mut_ptr() as u64, 0, 0]).filter(|r| r[0] & 0xff != 0).map(|_| w[0] as u32).unwrap_or(0);
+        if held == 0 || held != cached {
+            return Err(held);
+        }
+        let clip = |r: &mut [u64; 4]| {
+            let mut n = 0u64;
+            native(GET_AMMO_IN_CLIP, &[p[0], p[1], &mut n as *mut u64 as u64, r.as_mut_ptr() as u64]).filter(|x| x[0] & 0xff != 0).map(|_| n & 0xffff_ffff)
+        };
+        let mut out = Vec::new();
+        for k in &keys {
+            let mut r = weapon_ref(k);
+            let Some(before) = clip(&mut r) else { continue };
+            native(SET_AMMO_IN_CLIP, &[p[0], p[1], r.as_mut_ptr() as u64, 9999]);
+            out.push(format!("{before} -> {:?}", clip(&mut r)));
+        }
+        if out.is_empty() {
+            return Err(held);
+        }
+        Ok(format!("{held:08x}: {}", out.join(", ")))
+    })
+    .unwrap_or(Err(0))
+}
+
 pub fn set_ammo(g: &Game, ped: u64, on: bool) {
-    if entity_cmd(g.base, ped, SET_PED_INFINITE_AMMO_CLIP, &[u64::from(on)]).is_some() && entity_cmd(g.base, ped, SET_PED_INFINITE_AMMO_ALL_WEAPONS, &[u64::from(on)]).is_some() {
+    if entity_cmd(g.base, ped, SET_PED_INFINITE_AMMO_ALL_WEAPONS, &[u64::from(on)]).is_some() {
         return;
     }
     let (base, id) = (g.base, read::<u32>(ped + 0x9c).unwrap_or(0));
@@ -49,9 +117,7 @@ pub fn set_ammo(g: &Game, ped: u64, on: bool) {
         if inv == 0 {
             return;
         }
-        let clip: unsafe extern "system" fn(u64, u8) = std::mem::transmute(base + 0x02ee_5150);
         let ammo: unsafe extern "system" fn(u64, u8) = std::mem::transmute(base + 0x01db_4130);
-        clip(inv + 0x190, u8::from(on));
         ammo(inv + 0x190, u8::from(on));
     });
 }

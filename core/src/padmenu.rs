@@ -186,10 +186,12 @@ const GRACE: Duration = Duration::from_secs(1);
 
 fn run() {
     let (mut prev, mut repeat_at, mut grace_until) = (0u32, Instant::now(), Instant::now());
+    let mut stale = 0u32;
     while crate::nap(Duration::from_millis(15)) {
         let held = crate::hotkey::pad_buttons();
         let down = held & !prev;
         prev = held;
+        stale &= held;
         let now = Instant::now();
         let open = crate::menu::is_open();
         if held & PAD_RB != 0 && down & PAD_DPAD_LEFT != 0 {
@@ -204,6 +206,7 @@ fn run() {
                 log!("pad: RB + D-pad left: the controller drives the menu");
             }
             grace_until = now + GRACE;
+            stale = held;
             continue;
         }
         if active() && !open {
@@ -219,6 +222,7 @@ fn run() {
             continue;
         }
         engage();
+        let (held, down) = (held & !stale, down & !stale);
         let dirs = [(PAD_DPAD_UP, "up"), (PAD_DPAD_DOWN, "down"), (PAD_DPAD_LEFT, "left"), (PAD_DPAD_RIGHT, "right")];
         if let Some(&(_, k)) = dirs.iter().find(|d| down & d.0 != 0) {
             crate::menu::remote(k);
@@ -229,7 +233,7 @@ fn run() {
             crate::menu::remote(k);
             repeat_at = now + REPEAT;
         }
-        for (bit, k) in [(PAD_A, "enter"), (PAD_Y, "tab")] {
+        for (bit, k) in [(PAD_A, if crate::menu::on_number() { "run" } else { "enter" }), (PAD_Y, "tab")] {
             if down & bit != 0 {
                 crate::menu::remote(k);
             }

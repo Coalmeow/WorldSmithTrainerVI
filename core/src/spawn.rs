@@ -872,7 +872,21 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
     v.filter(|&v| v != 0)
 }
 
-pub fn vehicle_to_world(g: &Game, veh: u64, _world: [f32; 3], _dir: [f32; 2]) -> bool {
+pub fn vehicle_to_world(g: &Game, veh: u64, world: [f32; 3], dir: [f32; 2]) -> bool {
+    let ok = to_world(g, veh, world, dir);
+    let base = g.base;
+    let before = crate::scriptthread::call(move || {
+        let h = crate::scriptthread::handle_of(base, veh);
+        let (mut cap, mut lvl) = (0f32, 0f32);
+        crate::scriptthread::native(crate::toggles::GET_PETROL_CAPACITY_AND_LEVEL, &[h[0], h[1], &mut cap as *mut f32 as u64, &mut lvl as *mut f32 as u64]);
+        crate::scriptthread::native(0x27af_2b2c_b362_ac7b, &[h[0], h[1], u64::from(1.0f32.to_bits())]);
+        (lvl, cap)
+    });
+    log!("spawn: {veh:#x} tank before filling {before:?}");
+    ok
+}
+
+fn to_world(g: &Game, veh: u64, _world: [f32; 3], _dir: [f32; 2]) -> bool {
     if OLD_PARAMS.load(std::sync::atomic::Ordering::Relaxed) {
         let g = *g;
         return crate::gamethread::call(move || unsafe {
@@ -1195,7 +1209,7 @@ fn scan_model_data(g: &Game, mut f: impl FnMut(u64, u64)) {
     }
 }
 
-const NO_RANDOM_SLOTS: [u32; 13] = [TRACKER_SLOT, 0xd418_625e, 0x57f3_c1f7, 0x5f82_6643, 0xa622_a940, 0x6e24_e5b7, 0x6bb9_5519, 0x080c_1e2a, 0x0000_0000, 0x93f5_716c, 0xd450_d996, 0x975a_c445, 0x6387_aedf];
+pub(crate) const NO_RANDOM_SLOTS: [u32; 13] = [TRACKER_SLOT, 0xd418_625e, 0x57f3_c1f7, 0x5f82_6643, 0xa622_a940, 0x6e24_e5b7, 0x6bb9_5519, 0x080c_1e2a, 0x0000_0000, 0x93f5_716c, 0xd450_d996, 0x975a_c445, 0x6387_aedf];
 
 static APPEARANCE: std::sync::OnceLock<std::collections::HashMap<u64, Vec<(u32, u32)>>> = std::sync::OnceLock::new();
 

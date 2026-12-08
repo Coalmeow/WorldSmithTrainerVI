@@ -146,7 +146,7 @@ pub fn has_guards() -> bool {
 
 fn spot(p: [f32; 3], i: usize) -> ([f32; 2], f32) {
     let (a, r) = (i as f32 * 2.399_963, 3.0 + (i as f32).sqrt());
-    ([p[0] + r * a.cos(), p[1] + r * a.sin()], a.to_degrees() + 90.0)
+    ([p[0] + r * a.cos(), p[1] + r * a.sin()], a + std::f32::consts::FRAC_PI_2)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,23 +190,19 @@ impl PedPool {
         if index >= self.capacity {
             return None;
         }
-        Some(PedSlot {
-            index,
-            address: self.storage + u64::from(index) * self.stride,
-            flag: read(self.flags + u64::from(index) * 4)?,
-        })
+        Some(PedSlot { index, address: self.storage + u64::from(index) * self.stride, flag: read(self.flags + u64::from(index) * 4)? })
     }
 
     fn occupied(self, slot: PedSlot) -> bool {
         self.occupied_mask != 0 && slot.flag & self.occupied_mask == self.occupied_mask
     }
 
-    pub(crate) fn validate_slot(
-        self,
-        scanned_pool: Self,
-        scanned: PedSlot,
-        id: u32,
-    ) -> Option<PedSlot> {
+    pub(crate) fn live_slot(self, address: u64) -> Option<PedSlot> {
+        let off = address.checked_sub(self.storage).filter(|o| self.stride != 0 && o % self.stride == 0)?;
+        self.slot(u32::try_from(off / self.stride).ok()?).filter(|s| self.occupied(*s))
+    }
+
+    pub(crate) fn validate_slot(self, scanned_pool: Self, scanned: PedSlot, id: u32) -> Option<PedSlot> {
         if self != scanned_pool {
             return None;
         }
@@ -215,14 +211,9 @@ impl PedPool {
     }
 
     pub(crate) fn nearby(self, me: u64, p: [f32; 3], r: f32) -> impl Iterator<Item = PedSlot> {
-        (0..self.capacity.min(4096))
-            .filter_map(move |index| self.slot(index))
-            .filter(move |slot| {
-                self.occupied(*slot)
-                    && slot.address != me
-                    && crate::game::world_position(slot.address)
-                        .is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < r)
-            })
+        (0..self.capacity.min(4096)).filter_map(move |index| self.slot(index)).filter(move |slot| {
+            self.occupied(*slot) && slot.address != me && crate::game::world_position(slot.address).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < r)
+        })
     }
 }
 
@@ -261,6 +252,12 @@ pub fn spawn_story(g: &Game, key: u64) -> Result<[u64; 2], String> {
     if story >= STORY_MAX {
         return Err(format!("{story} story characters around already ({STORY_MAX} at a time, they are heavy)"));
     }
+    spawn_beside(g, key)
+}
+
+pub fn spawn_beside(g: &Game, key: u64) -> Result<[u64; 2], String> {
+    let Ok(me) = crate::game::player_ped(g) else { return Err(tr("no player").into()) };
+    let Some(p) = crate::game::world_position(me) else { return Err(tr("no player").into()) };
     if !valid_ped(key) {
         return Err(tr("not a valid person here").into());
     }
@@ -365,6 +362,9 @@ fn guard(ped: [u64; 2], me: [u64; 2]) {
         e(SET_PED_COMBAT_ATTRIBUTES, &[8, 0]);
     }
     e(0x9268_240B_6075_56B2, &[0]);
+    if GUARD_GOD.load(Ordering::Relaxed) {
+        e(SET_ENTITY_INVINCIBLE, &[1]);
+    }
     e(0x7407_071E_2640_1238, &[0]);
     for seg in 0..4 {
         e(0xEA8C_9C6A_E5A5_C392, &[seg, 1]);
@@ -505,6 +505,7 @@ pub fn reset_picks() {
     GUARD_COUNT.store(3, Ordering::Relaxed);
     SQUAD_MIX.store(0, Ordering::Relaxed);
     NEAR_ACT.store(0, Ordering::Relaxed);
+    GUARD_WEAPON.store(0, Ordering::Relaxed);
 }
 
 pub fn cycle_squad() -> String {
@@ -513,39 +514,237 @@ pub fn cycle_squad() -> String {
 }
 
 pub fn bodyguards(g: &Game) -> String {
+    if SQUAD_MIX.load(Ordering::Relaxed) % 2 == 1 {
+        return squad(g, &MANDY_VICKI);
+    }
+    match ped_model() {
+        Ok((model, name)) => squad(g, &[(model, &name)]),
+        Err(e) => e,
+    }
+}
+
+pub static GUARD_GOD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn guard_god_label() -> String {
+    format!("{}: {}", tr("Invincible"), if GUARD_GOD.load(Ordering::Relaxed) { "on" } else { "off" })
+}
+
+pub fn toggle_guard_god() -> String {
+    let on = !GUARD_GOD.fetch_xor(true, Ordering::Relaxed);
+    let now = guards();
+    let n = crate::scriptthread::call(move || now.iter().filter(|p| native(SET_ENTITY_INVINCIBLE, &[p[0], p[1], u64::from(on)]).is_some()).count()).unwrap_or(0);
+    format!("{}: {} ({n})", tr("Bodyguards invincible"), if on { tr("on") } else { tr("off") })
+}
+
+pub fn adopt(g: &Game) {
+    if let Ok(me) = crate::game::player_ped(g)
+        && let Some(at) = crate::game::world_position(me)
+    {
+        let base = g.base;
+        let near = peds_near(g, me, at, 150.0);
+        let n = crate::scriptthread::call(move || {
+            let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
+            near.into_iter()
+                .map(|e| crate::scriptthread::handle_of(base, e))
+                .filter(|p| p[0] != 0 && native(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]).is_some_and(|r| r[0] & 0xff != 0))
+                .inspect(|p| {
+                    native(0xF304_3095_112D_FF9F, &[me[0], me[1], p[0], p[1], 1, 1]);
+                    native(0x8D79_96B6_1B2A_921B, &[p[0], p[1], 0xE0D2_835F]);
+                })
+                .count()
+        })
+        .unwrap_or(0);
+        log!("people: companion link cut on {n} dead around you");
+    }
+    let found = crate::scriptthread::call(|| {
+        let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
+        group_members(me).into_iter().filter(|p| native(GET_PERSCHAR_INDEX_FROM_PED_INDEX, p).is_none_or(|r| r[0] == 0)).collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    if found.is_empty() {
+        return;
+    }
+    log!("people: {} guards adopted after a load", found.len());
+    GUARDS.lock().unwrap().0 = found;
+    RIDE.lock().unwrap().game = Some(*g);
+}
+
+pub const GUARD_PRESETS: [(&str, &[(u64, &str)]); 9] = [
+    ("Soldier", &[(0x3fdc_a8bf_d9f8_00ae, "s_m_x_aa_navycombat_00")]),
+    ("SWAT", &[(0xe309_3586_4a8f_db5a, "s_m_x_aa_armoredswat_00")]),
+    ("Mandy", &[MANDY_VICKI[0]]),
+    ("Vicki", &[MANDY_VICKI[1]]),
+    ("Mandy & Vicki", &MANDY_VICKI),
+    ("Bear", &[(0x0a96_439a_0064_36d6, "crm_bear_legendary")]),
+    ("Panther", &[(0xc6e7_e492_66b1_ee9f, "crm_panther_black")]),
+    ("Attack dog", &[(0x3b73_1846_4fd7_8059, "crm_dog_rottweiler")]),
+    ("Alligator", &[(0xd824_844d_21a1_8524, "crr_alligator_american")]),
+];
+
+const MAX_GUARDS: usize = 10;
+
+pub fn preset_squad(g: &Game, k: usize) -> String {
+    GUARD_PRESETS.get(k).map_or_else(String::new, |p| squad(g, p.1))
+}
+
+pub fn squad_of(g: &Game, model: u64, name: &str) -> String {
+    *MODEL.lock().unwrap() = (model, name.to_string());
+    squad(g, &[(model, name)])
+}
+
+fn squad(g: &Game, models: &[(u64, &str)]) -> String {
     let Ok(me) = crate::game::player_ped(g) else { return tr("no player").into() };
     let Some(p) = crate::game::world_position(me) else { return tr("no player").into() };
-    if has_guards() {
-        dismiss(g);
-    }
-    let mix = SQUAD_MIX.load(Ordering::Relaxed) % 2 == 1;
-    let chosen = match ped_model() {
-        Ok(m) => m,
-        Err(e) if !mix => return e,
-        Err(_) => (0, String::new()),
-    };
     let mut made = 0;
-    for i in 0..guard_size() {
-        let ((model, name), nth) = if mix { ((MANDY_VICKI[i % 2].0, MANDY_VICKI[i % 2].1.to_string()), i / 2) } else { (chosen.clone(), i) };
+    for &(model, name) in models {
+        let story = is_story(g, model);
+        let oldest = {
+            let gs = GUARDS.lock().unwrap();
+            let storied = gs.0.iter().filter(|&&h| story && guard_model(g, h).is_some_and(|m| is_story(g, m))).copied().collect::<Vec<_>>();
+            if story && storied.len() >= STORY_MAX { storied.first().copied() } else if gs.0.len() >= MAX_GUARDS { gs.0.first().copied() } else { None }
+        };
+        if let Some(o) = oldest {
+            GUARDS.lock().unwrap().0.retain(|&h| h != o);
+            release_guard(o);
+        }
+        let i = guards().len();
         let (xy, heading) = spot(p, i);
         let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
-        if let Some((ped, thread)) = create(g, model, [xy[0], xy[1], z], heading, guard) {
-            log!("people: bodyguard {name} {ped:x?} (thread {thread})");
+        let Some((ped, thread)) = create(g, model, [xy[0], xy[1], z], heading, guard) else { continue };
+        log!("people: bodyguard {name} {ped:x?} (thread {thread})");
+        if !name.starts_with("cr") {
             passenger_index(ped, thread, i);
-            crate::outfit::wear_outfit(g, ped, model, nth);
-            let l = GUARD_LOADOUTS[i % GUARD_LOADOUTS.len()];
-            loadout(g, ped, l);
-            crate::scriptthread::call(move || draw(ped));
-            log!("people: guard {i} {l}");
+            crate::outfit::wear_outfit(g, ped, model, 0);
+            arm_guard(g, ped, i);
             crate::outfit::new_guard(g, ped);
-            let mut gs = GUARDS.lock().unwrap();
-            gs.0.push(ped);
-            gs.1 = thread;
-            made += 1;
         }
+        let mut gs = GUARDS.lock().unwrap();
+        gs.0.push(ped);
+        gs.1 = thread;
+        made += 1;
     }
     RIDE.lock().unwrap().game = Some(*g);
-    format!("{made} {}", squad_label().to_lowercase())
+    format!("{} {made} ({}/{MAX_GUARDS})", tr("Bodyguards added:"), guards().len())
+}
+
+fn guard_model(g: &Game, h: [u64; 2]) -> Option<u64> {
+    let me = crate::game::player_ped(g).ok()?;
+    let at = crate::game::world_position(me)?;
+    let base = g.base;
+    let near = peds_near(g, me, at, 300.0);
+    let e = crate::scriptthread::call(move || near.into_iter().find(|&e| crate::scriptthread::handle_of(base, e) == h)).flatten()?;
+    Some(crate::outfit::model_of(e))
+}
+
+fn release_guard(ped: [u64; 2]) {
+    crate::scriptthread::call_in(0, has_ped_task, std::time::Duration::from_secs(5), move || {
+        let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
+        if native(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0) {
+            native(0xF304_3095_112D_FF9F, &[me[0], me[1], ped[0], ped[1], 1, 1]);
+            native(0x8D79_96B6_1B2A_921B, &[ped[0], ped[1], 0xE0D2_835F]);
+            native(0xBF11_3FA5_B6CE_F325, &[ped[0], ped[1], 0]);
+            native(SET_ENTITY_AS_MISSION_ENTITY, &[ped[0], ped[1], 1, 1]);
+            let mut e = ped;
+            native(DELETE_PED, &[e.as_mut_ptr() as u64]);
+        }
+    });
+}
+
+pub fn animal_guard(g: &Game, model: u64, name: &str) -> String {
+    let Ok(me) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let Some(p) = crate::game::world_position(me) else { return tr("no player").into() };
+    if !valid_ped(model) {
+        return tr("not a valid person here").into();
+    }
+    let (xy, heading) = spot(p, guards().len());
+    let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
+    let Some((ped, thread)) = create(g, model, [xy[0], xy[1], z], heading, guard) else { return format!("{name}: spawn failed") };
+    log!("people: animal guard {name} {ped:x?} (thread {thread})");
+    let mut gs = GUARDS.lock().unwrap();
+    gs.0.push(ped);
+    gs.1 = thread;
+    drop(gs);
+    RIDE.lock().unwrap().game = Some(*g);
+    tr("{name} is at your side and attacks your enemies").replacen("{name}", name, 1)
+}
+
+pub static GUARD_WEAPON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn arm_guard(g: &Game, ped: [u64; 2], i: usize) {
+    let wp = GUARD_WEAPON.load(Ordering::Relaxed);
+    let (w, preset) = (wp as u32, (wp >> 32) as u32);
+    if w != 0 && (give_to(g, Some(ped), w, preset, 0).is_some_and(|r| r != 0) || give_to(g, Some(ped), w, preset, 2 << 32).is_some_and(|r| r != 0)) {
+        let rounds = crate::weapons::ROUNDS.get().max(250.0) as u32;
+        crate::scriptthread::call(move || {
+            native(SET_CURRENT_PED_WEAPON, &[ped[0], ped[1], u64::from(w), 1, 0, 0, 0, 4]);
+            if let Some(t) = native(GET_PED_AMMO_TYPE_FROM_WEAPON, &[ped[0], ped[1], u64::from(w)]).map(|r| r[0] & 0xffff_ffff).filter(|&t| t != 0) {
+                native(SET_PED_AMMO_BY_TYPE, &[ped[0], ped[1], t, u64::from(rounds), 0x4EB1_D11A]);
+            }
+        });
+        log!("people: guard {i} weapon {w:08x} preset {preset:08x}");
+        return;
+    }
+    let l = GUARD_LOADOUTS[i % GUARD_LOADOUTS.len()];
+    loadout(g, ped, l);
+    crate::scriptthread::call(move || draw(ped));
+    log!("people: guard {i} {l}");
+}
+
+pub fn guard_weapon_label() -> String {
+    static NAME: Mutex<(u32, String)> = Mutex::new((0, String::new()));
+    let w = GUARD_WEAPON.load(Ordering::Relaxed) as u32;
+    let name = if w == 0 {
+        tr("Mixed").to_string()
+    } else {
+        let mut n = NAME.lock().unwrap();
+        if n.0 != w {
+            *n = (w, crate::locate::find_game().map_or(format!("{w:08x}"), |g| crate::weapons::item_text(&g, w)));
+        }
+        n.1.clone()
+    };
+    format!("{}: {name}", tr("Bodyguards' weapon"))
+}
+
+pub fn choose_guard_weapon(g: &Game, w: u32, preset: u32) -> String {
+    GUARD_WEAPON.store(if w == 0 { 0 } else { u64::from(w) | u64::from(preset) << 32 }, Ordering::Relaxed);
+    let now = guards();
+    for (i, &ped) in now.iter().enumerate() {
+        if crate::scriptthread::call(move || native(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0)) == Some(true) {
+            arm_guard(g, ped, i);
+        }
+    }
+    let label = guard_weapon_label();
+    if now.is_empty() { label } else { format!("{label} ({})", tr("{n} guards armed").replacen("{n}", &now.len().to_string(), 1)) }
+}
+
+const GET_PED_MAX_HEALTH: u64 = 0x17CD_B10C_B8FF_5BE9;
+const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
+const SET_PED_LOCO_INJURED: u64 = 0xA716_7B7E_74C3_4F7E;
+const CLEAR_PED_BLOOD_DAMAGE: u64 = 0x5A5B_A7E8_701D_D98A;
+const HEAL_BELOW: f32 = 0.6;
+
+fn heal_one(ped: [u64; 2], only_hurt: bool) -> bool {
+    let i = |id: u64| native(id, &ped).map_or(0, |r| r[0] as u32);
+    if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) || native(IS_PED_DEAD_OR_DYING, &[ped[0], ped[1], 1]).is_some_and(|r| r[0] & 0xff != 0) {
+        return false;
+    }
+    let max = i(GET_PED_MAX_HEALTH);
+    if max == 0 || only_hurt && i(GET_ENTITY_HEALTH) as f32 >= max as f32 * HEAL_BELOW {
+        return false;
+    }
+    native(SET_ENTITY_HEALTH, &[ped[0], ped[1], u64::from(max), 0, 0, 1, 1]);
+    native(SET_PED_LOCO_INJURED, &[ped[0], ped[1], 0, f(1.0)]);
+    native(CLEAR_PED_BLOOD_DAMAGE, &ped);
+    true
+}
+
+pub fn heal_guards() -> String {
+    let list = guards();
+    if list.is_empty() {
+        return tr("No bodyguards out").into();
+    }
+    let n = crate::scriptthread::call(move || list.iter().filter(|&&p| heal_one(p, false)).count()).unwrap_or(0);
+    tr("{n} bodyguards healed").replacen("{n}", &n.to_string(), 1)
 }
 
 fn loadout(g: &Game, ped: [u64; 2], name: &str) {
@@ -614,7 +813,7 @@ pub fn spawn_enemies(g: &Game) -> String {
         let r = ENEMY_RANGE + (crate::spawn::random() % 9) as f32 - 4.0;
         let (x, y) = (p[0] + r * a.cos(), p[1] + r * a.sin());
         let z = crate::spawn::ground_z(g, x, y, p[2] + 10.0).map_or(p[2], |z| z + 1.0);
-        let heading = (p[1] - y).atan2(p[0] - x).to_degrees() - 90.0;
+        let heading = (p[1] - y).atan2(p[0] - x) - std::f32::consts::FRAC_PI_2;
         let Some((ped, thread)) = create(g, model, [x, y, z], heading, hostile) else { continue };
         if peds.is_empty() && crate::scriptthread::call(move || native(IS_PED_A_COP, &ped).is_some_and(|r| r[0] & 0xff != 0)) == Some(true) {
             delete(ped);
@@ -725,14 +924,21 @@ fn bury_dead() {
         return;
     }
     GUARDS.lock().unwrap().0.retain(|p| !dead.contains(p));
+    let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
     for mut p in dead {
+        native(0xF304_3095_112D_FF9F, &[me[0], me[1], p[0], p[1], 1, 1]);
+        native(0x8D79_96B6_1B2A_921B, &[p[0], p[1], 0xE0D2_835F]);
         native(SET_PED_AS_NO_LONGER_NEEDED, &[p.as_mut_ptr() as u64]);
     }
 }
 
 pub fn give_one(g: &Game, w: u32, preset: u32, last: u64) -> Option<u64> {
+    give_to(g, None, w, preset, last)
+}
+
+fn give_to(g: &Game, ped: Option<[u64; 2]>, w: u32, preset: u32, last: u64) -> Option<u64> {
     let r = crate::scriptspawn::run_task(g, has_int_task, INT_TASK, GIVE_WEAPON, move |token| {
-        let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
+        let me = ped.unwrap_or_else(|| native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]));
         vec![me[0], me[1], 0, 0, u64::from(w) | u64::from(preset) << 32, 0xffff_ffff_0000_0002, h("default") << 32, last, 0, u64::from(token)]
     });
     log!("people: give {w:08x} preset {preset:08x} -> {:x?}", r.map(|x| x.0));
@@ -793,6 +999,7 @@ pub static NEAR_ACT: AtomicUsize = AtomicUsize::new(0);
 const NEAR_RADIUS: f32 = 30.0;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
 const SET_ENTITY_INVINCIBLE: u64 = 0x3BD9_0347_5A3C_78C9;
+const GET_PERSCHAR_INDEX_FROM_PED_INDEX: u64 = 0xC2AF_EF69_CD5E_1C47;
 const CLEAR_PED_TASKS: u64 = 0xE950_0D32_1E10_C3ED;
 const TASK_STAND_STILL: u64 = 0x126C_E6A6_6E64_1EC1;
 const TASK_FLEE_PED: u64 = 0x9202_8316_02BA_E8A5;
@@ -1043,6 +1250,9 @@ pub fn tick() {
     }
     ride.next = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
     bury_dead();
+    guards.iter().for_each(|&p| {
+        heal_one(p, true);
+    });
     escort(&g, &guards, &mut ride.cars);
     combat_tick(&guards);
 }
@@ -1186,7 +1396,7 @@ pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
     let fw = read::<[f32; 2]>(me + 0x50).unwrap_or([0.0, 1.0]);
     let (x, y) = (p[0] + fw[0] * 3.0, p[1] + fw[1] * 3.0);
     let z = crate::spawn::ground_z(g, x, y, p[2] + 3.0).map_or(p[2], |z| z + 1.0);
-    let heading = (p[1] - y).atan2(p[0] - x).to_degrees() - 90.0;
+    let heading = (p[1] - y).atan2(p[0] - x) - std::f32::consts::FRAC_PI_2;
     let setup = |ped: [u64; 2], _| {
         native(TASK_STAND_STILL, &[ped[0], ped[1], 0xffff_ffff]);
         native(SET_PED_KEEP_TASK, &[ped[0], ped[1], 1]);
@@ -1208,10 +1418,13 @@ pub const SAVED_COUNT: usize = 10;
 static SAVED: Mutex<[Option<(u64, u32)>; SAVED_COUNT]> = Mutex::new([None; SAVED_COUNT]);
 
 pub fn saved_to_settings() -> String {
-    SAVED.lock().unwrap().iter().enumerate().filter_map(|(k, s)| s.map(|(m, o)| format!("person{}={m:x},{o:x}\n", k + 1))).collect()
+    let w = GUARD_WEAPON.load(Ordering::Relaxed);
+    SAVED.lock().unwrap().iter().enumerate().filter_map(|(k, s)| s.map(|(m, o)| format!("person{}={m:x},{o:x}\n", k + 1))).chain((w != 0).then(|| format!("guards.weapon={w:x}\n"))).chain(GUARD_GOD.load(Ordering::Relaxed).then(|| "guards.invincible=1\n".to_string())).collect()
 }
 
 pub fn saved_from_settings(get: &dyn Fn(&str) -> Option<String>) {
+    GUARD_GOD.store(get("guards.invincible").is_some_and(|v| v.trim() == "1"), Ordering::Relaxed);
+    GUARD_WEAPON.store(get("guards.weapon").and_then(|v| u64::from_str_radix(v.trim(), 16).ok()).unwrap_or(0), Ordering::Relaxed);
     let mut s = SAVED.lock().unwrap();
     for (k, slot) in s.iter_mut().enumerate() {
         *slot = get(&format!("person{}", k + 1)).and_then(|v| parse_saved(&v));
@@ -1251,20 +1464,14 @@ mod tests {
         let id = 42;
         entity[0x9c / size_of::<u32>()] = id;
         let flag = std::cell::Cell::new(1u32);
-        let pool = super::PedPool {
-            pool: 0,
-            storage: entity.as_ptr() as u64,
-            stride: 0xa0,
-            capacity: 1,
-            flags: flag.as_ptr() as u64,
-            occupied_mask: 1,
-        };
+        let pool = super::PedPool { pool: 0, storage: entity.as_ptr() as u64, stride: 0xa0, capacity: 1, flags: flag.as_ptr() as u64, occupied_mask: 1 };
         let scanned = pool.slot(0).unwrap();
         assert_eq!(pool.validate_slot(pool, scanned, id), Some(scanned));
-
+        assert_eq!(pool.live_slot(scanned.address), Some(scanned));
         flag.set(0);
         assert_eq!(pool.slot(0).unwrap().entity_id(), Some(id));
         assert_eq!(pool.validate_slot(pool, scanned, id), None);
+        assert_eq!(pool.live_slot(scanned.address), None);
     }
 
     #[test]

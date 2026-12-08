@@ -148,7 +148,11 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
         Some((Err(e), _)) => { log!("scriptspawn: {e}"); return None }
         None => { log!("scriptspawn: no script thread with task type {ty:x} ran the call"); return None }
     };
+    let t0 = std::time::Instant::now();
     for _ in 0..300 {
+        if t0.elapsed() > Duration::from_secs(10) {
+            break;
+        }
         let done = st::call_in(thread, want, Duration::from_secs(5), move || {
             let at = resolve(holder[0] as u32);
             let q = crate::mem::read_bytes(at, 0x40)?;
@@ -205,7 +209,11 @@ pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<
         return (vec![None; n], 0);
     };
     let mut out: Vec<Option<Option<[u64; 2]>>> = holders.iter().map(|h| if h.is_some() { None } else { Some(None) }).collect();
+    let t0 = std::time::Instant::now();
     for _ in 0..300 {
+        if t0.elapsed() > Duration::from_secs(10) {
+            break;
+        }
         let open: Vec<(usize, [u64; 4])> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(i, h)| h.map(|h| (i, h))).collect();
         if open.is_empty() {
             break;
