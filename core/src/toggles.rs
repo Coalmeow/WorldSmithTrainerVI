@@ -361,15 +361,15 @@ pub fn set_weather(i: usize) -> String {
             native(SET_WEATHER_TYPE_FROZEN, &[0]);
             native(CLEAR_WEATHER_TYPE_PERSIST, &[]);
             native(CLEAR_OVERRIDE_WEATHER, &[]);
-            return format!("weather: {name}");
+            return format!("{}: {name}", tr("weather"));
         }
         let before = weather_now();
         let now = force_weather(ty);
         WEATHER_SEEN.store(now, Ordering::Relaxed);
         crate::log!("weather: {ty} set, the game reads {now:#x} (was {before:#x})");
-        if now == crate::garage::joaat(ty) || (now != before && now != 0) { format!("weather: {name}") } else { format!("weather: {name} did not take ({now:#x})") }
+        if now == crate::garage::joaat(ty) || (now != before && now != 0) { format!("{}: {name}", tr("weather")) } else { tr("weather: {name} did not take ({now})").replacen("{name}", name, 1).replacen("{now}", &format!("{now:#x}"), 1) }
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
 }
 
 /// Puts the picked weather back when the game has moved off it (missions, the weather cycle, a
