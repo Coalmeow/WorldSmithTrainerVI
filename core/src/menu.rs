@@ -462,7 +462,7 @@ fn people() -> Vec<Entry> {
                 (gi, n[PEOPLE_GROUPS[gi].0.len()..].to_string(), n.clone())
             };
             let letter = rest.split('_').find(|t| t.len() > 1).and_then(|t| t.chars().next()).unwrap_or('?').to_ascii_uppercase().to_string();
-            (gi, Entry { path: vec![group_label(PEOPLE_GROUPS.get(gi).map_or("Unnamed", |g| g.1)), letter, name.clone()], name, hash: *k, size: 0.0 })
+            (gi, Entry { path: vec![PEOPLE_GROUPS.get(gi).map_or("Unnamed", |g| g.1).to_string(), letter, name.clone()], name, hash: *k, size: 0.0 })
         })
         .collect();
     v.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
@@ -537,7 +537,7 @@ fn rebuild(m: &mut Menu) {
 
 /// Path components that name a group (vehicle class, people group, "Other") are translated; model names stay as they are.
 fn group_label(t: &str) -> String {
-    VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other"]).chain(PEOPLE_GROUPS.iter().map(|g| g.1)).find(|c| c == &t).map_or_else(|| t.to_string(), |c| tr(c).to_string())
+    VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "Unnamed"]).chain(PEOPLE_GROUPS.iter().map(|g| g.1)).find(|c| c == &t).map_or_else(|| t.to_string(), |c| tr(c).to_string())
 }
 
 fn row_label(m: &Menu, r: &Row) -> String {
@@ -2168,12 +2168,13 @@ const SLIDER_BAR: i32 = 64;
 /// uploads it again only when the picture or its place on screen changed.
 fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     static FRAME: Mutex<Option<(String, bool, i32, Option<(i32, i32, Arc<Vec<u32>>)>)>> = Mutex::new(None);
+    let id = format!("{text}\u{1}{}\u{1}{}\u{1}{}", KEY_ACT.load(Ordering::Relaxed), KEY_OPEN.load(Ordering::Relaxed), crate::lang::code());
     let mut frame = FRAME.lock().unwrap();
-    if let Some((t, k, h, f)) = frame.as_ref() && t == text && *k == keys && *h == client_h && f.is_some() {
+    if let Some((t, k, h, f)) = frame.as_ref() && *t == id && *k == keys && *h == client_h && f.is_some() {
         return f.clone();
     }
     let f = paint_prompt(client_h, text, keys).map(|(w, h, px)| (w, h, Arc::new(px)));
-    *frame = Some((text.to_string(), keys, client_h, f.clone()));
+    *frame = Some((id, keys, client_h, f.clone()));
     f
 }
 
