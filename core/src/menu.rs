@@ -568,14 +568,14 @@ fn row_label(m: &Menu, r: &Row) -> String {
             7 | 20 | 21 | 34 | 89 => format!("{}  \u{25b8}", tr(ROOT[*i])),
             50 => format!("{}: {}  \u{25b8}", tr(ROOT[50]), HERE.lock().unwrap().bond),
             65 | 79 => format!("{}: {}  \u{25b8}", tr(ROOT[*i]), HERE.lock().unwrap().tempers[usize::from(*i == 79)]),
-            25 => format!("{}: {}", tr(ROOT[25]), if crate::wanted::NEVER.load(std::sync::atomic::Ordering::Relaxed) { "on" } else { "off" }),
+            25 => format!("{}: {}", tr(ROOT[25]), if crate::wanted::NEVER.load(std::sync::atomic::Ordering::Relaxed) { tr("on") } else { tr("off") }),
             26..=28 => {
                 let f = [&crate::player::GOD, &crate::player::AMMO, &crate::player::STAMINA][*i - 26];
-                format!("{}: {}", tr(ROOT[*i]), if f.load(std::sync::atomic::Ordering::Relaxed) { "on" } else { "off" })
+                format!("{}: {}", tr(ROOT[*i]), if f.load(std::sync::atomic::Ordering::Relaxed) { tr("on") } else { tr("off") })
             }
             t @ (105 | 106) => crate::toggles::level_label(t - 105),
             143 => crate::toggles::vignette_label(),
-            k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { "on" } else { "off" }),
+            k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { tr("on") } else { tr("off") }),
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
             43 => crate::toggles::fly_label(),
@@ -593,8 +593,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 b => format!("{}: {b}", tr(ROOT[85])),
             },
             68 => crate::car::lights_label(),
-            72 => format!("{}: {}", tr(ROOT[72]), if crate::car::AUTOPILOT.load(Ordering::Relaxed) { "on" } else { "off" }),
-            70 => format!("{}: {}", tr(ROOT[70]), if crate::car::HAZARDS.load(Ordering::Relaxed) { "on" } else { "off" }),
+            72 => format!("{}: {}", tr(ROOT[72]), if crate::car::AUTOPILOT.load(Ordering::Relaxed) { tr("on") } else { tr("off") }),
+            70 => format!("{}: {}", tr(ROOT[70]), if crate::car::HAZARDS.load(Ordering::Relaxed) { tr("on") } else { tr("off") }),
             52 => match HERE.lock().unwrap().crime {
                 0 => format!("{}: {}", tr(ROOT[52]), tr("none")),
                 n => format!("{}: {n} / 6", tr(ROOT[52])),
@@ -606,8 +606,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
             47 => crate::people::squad_label(),
             66 => crate::people::guard_count_label(),
             55 => crate::esp::label(),
-            60 => format!("{}: {}", tr(ROOT[60]), if crate::outfit::active() { "on" } else { "off" }),
-            61 => format!("{}: {}", tr(ROOT[61]), if crate::outfit::guards_bare() { "on" } else { "off" }),
+            60 => format!("{}: {}", tr(ROOT[60]), if crate::outfit::active() { tr("on") } else { tr("off") }),
+            61 => format!("{}: {}", tr(ROOT[61]), if crate::outfit::guards_bare() { tr("on") } else { tr("off") }),
             56 => crate::esp::range_label(),
             42 => format!("{}: {}", tr("Menu"), tr(CORNERS[CORNER.load(Ordering::Relaxed) % 4])),
             98 => format!("{}: {}", tr(ROOT[98]), crate::lang::name()),

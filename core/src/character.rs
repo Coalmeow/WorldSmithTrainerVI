@@ -180,12 +180,12 @@ pub fn pick_temper_for(c: usize, k: usize) -> String {
                 native(SET_TEMPER_VALUE, &[ch, f(v)]);
                 native(SET_TEMPER_CONDITION, &[ch, cond as u64]);
             }
-            return format!("{who}: the game decides ({})", temper_label(c));
+            return format!("{who}: {}", tr("the game decides ({label})").replacen("{label}", temper_label(c), 1));
         }
         ORIG.lock().unwrap()[c].get_or_insert_with(|| (value(ch), condition(ch)));
         TEMPER[c].store(k, Ordering::Relaxed);
         let lv = force_temper(c, k - 1);
-        format!("{who}: {} held (level {lv}, value {:.0})", TEMPERS[k - 1], value(ch))
+        format!("{who}: {}", tr("{label} held (level {lv}, value {v})").replacen("{label}", TEMPERS[k - 1], 1).replacen("{lv}", &lv.to_string(), 1).replacen("{v}", &format!("{:.0}", value(ch)), 1))
     })
     .unwrap_or_else(|| tr("script thread not ready").into())
 }

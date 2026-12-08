@@ -80,8 +80,8 @@ pub fn switch_lead() -> String {
 }
 
 pub fn play_nearest(g: &Game) -> String {
-    let Ok(me_e) = crate::game::player_ped(g) else { return "no player".into() };
-    let Some(at) = crate::game::world_position(me_e) else { return "no player".into() };
+    let Ok(me_e) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let Some(at) = crate::game::world_position(me_e) else { return tr("no player").into() };
     let mut near: Vec<(f32, u64)> = crate::people::peds_near(g, me_e, at, 10.0).into_iter().filter_map(|e| crate::game::world_position(e).map(|q| ((q[0] - at[0]).hypot(q[1] - at[1]), e))).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let base = g.base;
