@@ -15,6 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) static KEY_OPEN: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x77);
 pub(crate) static KEY_ACT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x75);
+/// Menu > Menu size: the menu and its banner draw at this multiple of the size the window's height gives.
+pub(crate) static SCALE: crate::values::F32 = crate::values::F32::new(1.0);
 
 fn key_name(vk: u16) -> String {
     format!("F{}", vk.saturating_sub(0x6f))
@@ -277,7 +279,7 @@ const SECTIONS: [(&str, &str, &[usize]); 41] = [
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip mission, skip checkpoint, auto-skip on fail, skip cutscenes, skip intro movies, fast-forward the opening", &[232, 62, TOGGLE + 28, TOGGLE + 27, 245, 246]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, position and FPS, see-through me, no black bars, vignette off or a colour", &[TOGGLE + 29, 144, 145, TOGGLE + 35, 180, TOGGLE + 36, 161, 244, TOGGLE + 33, 146, TOGGLE + 42, SUB + 26]),
-    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, NUMBER + crate::values::MENU_SPEED, SUB + 24, 80, 91, SUB + ALL_VALUES]),
+    ("Menu", "Menu position, menu size, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, NUMBER + crate::values::MENU_SPEED, NUMBER + crate::values::MENU_SCALE, SUB + 24, 80, 91, SUB + ALL_VALUES]),
     ("Damage proofs", "Bullets, fire, blasts, staggers, falls", &[TOGGLE + 19, TOGGLE + 20, TOGGLE + 4, TOGGLE + 18, TOGGLE + 2]),
     ("Bullets", "Fire, explosive and nuke bullets, teleport gun, fun guns", &[TOGGLE + 37, TOGGLE + 10, 193, 196, 201]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, 22, 34, 20, 21, 32, 72, 208, 209]),
@@ -2931,7 +2933,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             t.as_ref().filter(|(s, at)| !s.is_empty() && (s == "working..." || at.elapsed().as_secs() < 4)).map(|(s, _)| s.clone())
         };
 
-        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
+        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5) * SCALE.get();
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
@@ -3226,7 +3228,7 @@ fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc
 
 fn paint_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<u32>)> {
     unsafe {
-        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
+        let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5) * SCALE.get();
         let s = |v: i32| (v as f32 * k).round() as i32;
         let (w, h) = (s(if keys { 470 } else { (36 + text.chars().count() as i32 * 10).max(380) }), s(52));
         let screen = GetDC(std::ptr::null_mut());
