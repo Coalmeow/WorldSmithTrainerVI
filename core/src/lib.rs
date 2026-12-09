@@ -37,6 +37,7 @@ mod gamethread;
 mod hotkey;
 mod scriptthread;
 mod shape;
+mod quick;
 mod settings;
 mod scriptspawn;
 mod jiggle;
