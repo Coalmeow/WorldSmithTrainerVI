@@ -1593,21 +1593,25 @@ fn sense(g: &Game) -> Here {
 }
 
 fn applies(i: usize, h: &Here) -> bool {
+    needs(i, h).is_none()
+}
+
+/// Why a row is not on its page right now (None when it is). The search still finds the row and says this next to it.
+fn needs(i: usize, h: &Here) -> Option<&'static str> {
     match i {
-        32 => TRACKED.load(Ordering::Relaxed),
-        30 => h.car && h.damaged,
-        36 => h.car && h.flipped,
-        37 | 38 | 39 | 40 | 12 | 14..=19 | 33 | 121 => h.car,
-        67..=70 | 72 => h.inside,
-        23 => h.wanted,
-        29 => h.hurt,
-        9 => true,
-        53 => h.route,
-        74 => h.waypoint,
-        78 => crate::swap::is_borrowed(),
-        90 => crate::outfit::active(),
-        48 => crate::people::has_guards(),
-        _ => true,
+        32 if !TRACKED.load(Ordering::Relaxed) => Some("needs the advanced tracker in this car"),
+        30 if !(h.car && h.damaged) => Some("needs a damaged car near you"),
+        36 if !(h.car && h.flipped) => Some("needs a flipped car near you"),
+        37 | 38 | 39 | 40 | 12 | 14..=19 | 33 | 121 if !h.car => Some("needs a car near you"),
+        67..=70 | 72 if !h.inside => Some("needs you in a car"),
+        23 if !h.wanted => Some("needs a wanted level"),
+        29 if !h.hurt => Some("needs you hurt"),
+        53 if !h.route => Some("needs a mission GPS route"),
+        74 if !h.waypoint => Some("needs a waypoint"),
+        78 if !crate::swap::is_borrowed() => Some("needs you in another character"),
+        90 if !crate::outfit::active() => Some("needs your clothes off first"),
+        48 if !crate::people::has_guards() => Some("needs bodyguards with you"),
+        _ => None,
     }
 }
 
@@ -2878,7 +2882,10 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                 lines.extend(s.hits.iter().enumerate().skip(first).take(win).filter_map(|(i, &h)| {
                     let f = m.index.get(h)?;
                     let (sel, l, t, g) = line(&f.row, i == s.sel);
-                    Some((sel, format!("{l}  \u{00b7} {}", section_name(f.section)), t, g))
+                    // A row the page leaves out until it makes sense says here what it waits for, instead of the page it sits on
+                    let why = match &f.row { Row::Action(k) => needs(*k, &HERE.lock().unwrap()), _ => None };
+                    let after = why.map_or_else(|| section_name(f.section).to_string(), |w| tr(w).to_string());
+                    Some((sel, format!("{l}  \u{00b7} {after}"), t, g))
                 }));
                 if s.hits.is_empty() && !s.text.trim().is_empty() {
                     lines.push((false, tr("Nothing matches. Try wanted, car, teleport").into(), Tail::None, false));
