@@ -2935,14 +2935,17 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let hint_lines = (hint.chars().count() as i32 + HINT_LINE - 1) / HINT_LINE;
-        let hint_h = if hint.is_empty() { 0 } else { s(14) + s(20) * hint_lines.clamp(1, 3) };
+        let screen = GetDC(std::ptr::null_mut());
+        let font = |size: i32, weight: i32, italic: bool, face: &'static str| { let face = if face == "Segoe UI" { crate::lang::font(face) } else { face }; CreateFontW(-s(size), 0, 0, 0, weight, italic as u32, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide(face).as_ptr()) };
+        let f_foot = font(14, 500, false, "Segoe UI");
+        // GDI wraps the hint the same way it draws it, so the area is as tall as the text needs in every language
+        // (counting characters undersized Chinese, whose glyphs are about twice as wide as Latin ones)
+        let hint_h = if hint.is_empty() { 0 } else { s(14) + hint_height(screen, f_foot, pw - s(40), &wide(&hint)).min(s(20) * HINT_LINES) };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
         let list_h = rows_h - hint_h;
         let panel_h = head + bar + rows_h + foot;
         let (w, hh) = (pw, panel_h + gap + toast_h);
 
-        let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -2953,6 +2956,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         let mut bits = std::ptr::null_mut();
         let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
         if bmp.is_null() || bits.is_null() {
+            DeleteObject(f_foot);
             DeleteDC(dc);
             ReleaseDC(std::ptr::null_mut(), screen);
             return None;
@@ -3051,12 +3055,10 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         }
 
         let bgr = |c: u32| ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
-        let font = |size: i32, weight: i32, italic: bool, face: &'static str| { let face = if face == "Segoe UI" { crate::lang::font(face) } else { face }; CreateFontW(-s(size), 0, 0, 0, weight, italic as u32, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide(face).as_ptr()) };
         let f_title = font(46, 900, true, "Segoe UI Black");
         let f_bar = font(15, 700, false, "Segoe UI");
         let f_row = font(19, 600, false, "Segoe UI");
         let f_small = font(13, 700, false, "Segoe UI");
-        let f_foot = font(14, 500, false, "Segoe UI");
         let f_arrow = font(28, 600, false, "Segoe UI");
         let f_credit = font(15, 700, false, "Segoe UI");
         SetBkMode(dc, TRANSPARENT as i32);
@@ -3205,9 +3207,19 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
     }
 }
 
+/// Height GDI needs to wrap `t` inside `width` pixels with `f`, using the same wrapping as the hint's draw call
+fn hint_height(dc: HDC, f: HFONT, width: i32, t: &[u16]) -> i32 {
+    let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
+    unsafe {
+        SelectObject(dc, f);
+        DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+    }
+    r.bottom
+}
+
 const VALUE_W: i32 = 170;
 const VALUE_ROOM: usize = 38;
-const HINT_LINE: i32 = 58;
+const HINT_LINES: i32 = 5; // a longer hint than this ends in an ellipsis rather than growing the panel further
 
 const SLIDER_VALUE: i32 = 118;
 const SLIDER_BAR: i32 = 64;
@@ -4053,6 +4065,25 @@ other=1
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(&path, &out).unwrap();
             println!("{} written ({} strings): commit it", path.display(), keys.len());
+        }
+    }
+
+    #[test]
+    fn hint_height_follows_the_text_width() {
+        unsafe {
+            let dc = GetDC(std::ptr::null_mut());
+            let f = CreateFontW(-14, 0, 0, 0, 500, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
+            let line = hint_height(dc, f, 400, &wide("One line"));
+            let long = wide("The car you drive flies: W / RT throttle, S / LT brake, Down / stick back to drop, look back with the rear view");
+            let latin = hint_height(dc, f, 400, &long);
+            let cjk = hint_height(dc, f, 400, &wide("请先存档：以任务自身的通过流程，把当前剧情任务当作已完成；只应在存档中谨慎使用"));
+            let narrow = hint_height(dc, f, 100, &long);
+            DeleteObject(f);
+            ReleaseDC(std::ptr::null_mut(), dc);
+            assert!(line > 0);
+            assert!(latin > line, "a 127-character hint does not fit one 400px line: {latin} vs {line}");
+            assert!(cjk > line, "34 Chinese characters are about twice as wide as Latin ones: {cjk} vs {line}");
+            assert!(narrow > latin, "the same hint is taller in a narrower area: {narrow} vs {latin}");
         }
     }
 }
