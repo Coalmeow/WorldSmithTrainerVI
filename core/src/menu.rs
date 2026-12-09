@@ -3155,12 +3155,28 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EDITCONTROL);
         }
         let close = key_name(KEY_OPEN.load(Ordering::Relaxed));
+        SelectObject(dc, f_foot);
+        let fits = |t: &str| {
+            let t = wide(t);
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(dc, t.as_ptr(), (t.len() - 1) as i32, &mut sz);
+            sz.cx <= w - s(24)
+        };
         let keys = match foot_keys {
             1 | 2 if crate::padmenu::active() => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   A {}   B {}   Y {}   RB + \u{2190} {}", tr("Move"), tr("Change"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
             2 => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   Bksp {}   Tab {}   {close} {}", tr("Move"), tr("Change"), tr("Back"), tr("Search"), tr("Close")),
             3 if crate::padmenu::active() => format!("A {}   B {}", tr("OK"), tr("Cancel")),
             3 => format!("{}   Enter {}   Esc {}", tr("Type"), tr("OK"), tr("Cancel")),
-            1 => format!("\u{2191}\u{2193} {}   \u{2192} {}   \u{2190} {}   Tab {}   {close} {}", tr("Move"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
+            1 => {
+                let mut keys = format!("\u{2191}\u{2193} {}   \u{2192} {}   \u{2190} {}   Tab {}", tr("Move"), tr("Select"), tr("Back"), tr("Search"));
+                let rest = format!("   {close} {}", tr("Close"));
+                // Page keys only when the list scrolls, and only while the line still fits
+                let page = "   PgUp/PgDn Home/End";
+                if total > lines.len() && fits(&format!("{keys}{page}{rest}")) {
+                    keys += page;
+                }
+                format!("{keys}{rest}")
+            }
             _ => format!("{}   \u{2191}\u{2193} {}   Enter {}   Esc {}", tr("Type to search"), tr("Move"), tr("Run"), tr("Cancel")),
         };
         text(&keys, rect(0, head + bar + rows_h + s(2), w, panel_h), DIM, f_foot, DT_CENTER);
