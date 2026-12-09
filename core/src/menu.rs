@@ -265,13 +265,13 @@ const NUMBER: usize = 800;
 const ALL_VALUES: usize = 29;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 41] = [
+const SECTIONS: [(&str, &str, &[usize]); 40] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 29, 51, TOGGLE + 16, SUB + 27]),
     ("Weapons", "Pick any weapon, give all, ammo, bullets, weapons anywhere, carry all, no spread, loadout, care", &[190, 49, 27, TOGGLE, 199, SUB + 13, TOGGLE + 24, 192, 191, 197, 198, 200, 194, 195, SUB + 32]),
-    ("Vehicles", "My vehicles, customise, tuning, looks, controls; spawn, air spawn, get in, bring, lock, remove", &[SUB + 14, 202, SUB + 15, SUB + 16, SUB + 17, 2, 203, 10, 204, 3, 40, 4, 11, SUB + 34, SUB + 33]),
+    ("Vehicles", "My vehicles, customise, tuning, looks, controls; spawn, air spawn, get in, bring, lock, remove", &[SUB + 14, 202, SUB + 15, SUB + 16, SUB + 17, 2, 203, 10, 204, 3, 40, 4, 11, SUB + 33]),
     ("Character & body", "Switch character, play as someone else or an animal, your clothes, body, dances and emotes", &[76, 77, 242, SUB + 18, SUB + 19, SUB + 20, 181]),
-    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby, NPCs near me", &[64, 45, 46, 44, 88, 89, 63, SUB + 39, 54, 235, SUB + 37]),
-    ("World", "ESP, weather and its effects, time, clock and date, slow motion, traffic and people, spawn props, interiors, minigame maps, riot, anyone can die, NPCs hostile and armed, chaos", &[55, 41, TOGGLE + 22, SUB + 35, 31, TOGGLE + 15, SUB + 36, SUB + 25, SUB + 21, SUB + 22, 230, 231, TOGGLE + 40, TOGGLE + 41, 236, SUB + 38, SUB + 28]),
+    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby, NPCs near me", &[64, 45, 46, 44, 88, 89, 63, SUB + 38, 54, 235, SUB + 36]),
+    ("World", "ESP, weather and its effects, time, clock and date, slow motion, traffic and people, spawn props, interiors, minigame maps, riot, anyone can die, NPCs hostile and armed, chaos", &[55, 41, TOGGLE + 22, SUB + 34, 31, TOGGLE + 15, SUB + 35, SUB + 25, SUB + 21, SUB + 22, 230, 231, TOGGLE + 40, TOGGLE + 41, 236, SUB + 37, SUB + 28]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, into the nearest train, go back, 10 saved positions", &[9, 53, 74, 5, 6, 247, 248, 7]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
@@ -295,23 +295,22 @@ const SECTIONS: [(&str, &str, &[usize]); 41] = [
     ("Graphics", "Vignette, depth of field, motion blur, colour filter, white balance, chromatic aberration, tint", &[TOGGLE + 43, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
     ("Player values", "Noclip and fly speed, to the hundredth", &[NUMBER + crate::values::FLY]),
     ("World values", "ESP range, game speed, how long a game hour lasts, rain and wind, hostile NPCs, anyone can die, chaos", &[NUMBER + crate::values::ESP_RANGE, NUMBER + crate::values::GAME_SPEED, NUMBER + crate::values::SKY + 2, NUMBER + crate::values::SKY + 6, NUMBER + crate::values::SKY + 7, NUMBER + crate::values::HOSTILE, NUMBER + crate::values::HOSTILE + 1, NUMBER + crate::values::HOSTILE + 2, NUMBER + crate::values::CHAOS, NUMBER + crate::values::CHAOS + 1, NUMBER + crate::values::CHAOS + 2, NUMBER + crate::values::CHAOS + 3]),
-    ("All values", "Every section's numbers, page by page", &[SUB + 27, SUB + 32, SUB + 33, SUB + 37, SUB + 28, SUB + 31]),
+    ("All values", "Every section's numbers, page by page", &[SUB + 27, SUB + 32, SUB + 33, SUB + 36, SUB + 28, SUB + 31]),
     ("Fitness levels", "The game's own weight, muscle and body type levels, dressed as waking up does", &[95, 94, 96, 97]),
     ("Jiggle fine tune", "Chest and butt jiggle by the number: amount, butt side to side", &[NUMBER + crate::values::JIGGLE, NUMBER + crate::values::JIGGLE + 1, NUMBER + crate::values::JIGGLE + 2]),
     ("Weapons values", "Rounds per weapon, shot reach, nuke size and gap, fun guns gap and distance", &[NUMBER + crate::values::WEAPONS, NUMBER + crate::values::WEAPONS + 1, NUMBER + crate::values::WEAPONS + 2, NUMBER + crate::values::WEAPONS + 3, NUMBER + crate::values::WEAPONS + 4, NUMBER + crate::values::WEAPONS + 5]),
-    ("Vehicle values", "Air spawn height, the get-in reach, the nearest train reach, the music volume and the flying car", &[NUMBER + crate::values::VEHICLE, NUMBER + crate::values::VEHICLE + 1, NUMBER + crate::values::TRAIN_REACH, NUMBER + crate::values::MUSIC, NUMBER + crate::values::FLY_CAR, NUMBER + crate::values::FLY_CAR + 1, NUMBER + crate::values::FLY_CAR + 2, NUMBER + crate::values::FLY_CAR + 3, NUMBER + crate::values::FLY_CAR + 4]),
-    ("My music", "Your own music files as the vehicle radio: next, previous, shuffle, volume, on foot, folder", &[210, 211, 212, 213, 214, NUMBER + crate::values::MUSIC, 215, 216, 217, 218]),
+    ("Vehicle values", "Air spawn height, the get-in reach, the nearest train reach and the flying car", &[NUMBER + crate::values::VEHICLE, NUMBER + crate::values::VEHICLE + 1, NUMBER + crate::values::TRAIN_REACH, NUMBER + crate::values::FLY_CAR, NUMBER + crate::values::FLY_CAR + 1, NUMBER + crate::values::FLY_CAR + 2, NUMBER + crate::values::FLY_CAR + 3, NUMBER + crate::values::FLY_CAR + 4]),
     ("Weather effects", "A lightning flash; rain and wind held at a strength you pick", &[222, NUMBER + crate::values::SKY + 6, NUMBER + crate::values::SKY + 7]),
     ("Clock & date", "The clock to the minute, how long a game hour lasts, the date", &[NUMBER + crate::values::SKY, NUMBER + crate::values::SKY + 1, TOGGLE + 15, NUMBER + crate::values::SKY + 2, NUMBER + crate::values::SKY + 3, NUMBER + crate::values::SKY + 4, NUMBER + crate::values::SKY + 5, 220, 221]),
     ("People values", "How far NPCs near me looks and how many it lists", &[NUMBER + crate::values::PEOPLE, NUMBER + crate::values::PEOPLE + 1]),
     ("Chaos", "Random weapons for NPCs, random vehicles near you (the oldest go first), one row that removes what Chaos made", &[237, 238, 239, 240, 241, NUMBER + crate::values::CHAOS, NUMBER + crate::values::CHAOS + 1, NUMBER + crate::values::CHAOS + 2, NUMBER + crate::values::CHAOS + 3]),
-    ("Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", &[SUB + 40, 269, 234, 270, 233, 61, 48]),
+    ("Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", &[SUB + 39, 269, 234, 270, 233, 61, 48]),
     ("Presets", "One bodyguard each: soldier, SWAT, Mandy, Vicki, both, bear, panther, attack dog, alligator", &[260, 261, 262, 263, 264, 265, 266, 267, 268]),
 ];
 const CLOTHES: usize = 19;
 const BODY: usize = 20;
 const FITNESS: usize = 30;
-const CLOCK_PAGE: usize = 36;
+const CLOCK_PAGE: usize = 35;
 
 fn parent(k: usize) -> Option<usize> {
     SECTIONS.iter().enumerate().position(|(j, x)| j != ALL_VALUES && x.2.contains(&(SUB + k)))
@@ -871,7 +870,6 @@ fn row_label(m: &Menu, r: &Row) -> String {
             207 => crate::vehicle::dents_label(),
             208 => tr("Mark my vehicle on the map").into(),
             209 => tr("Remove mark").into(),
-            k @ 210..=218 => crate::music::label(k - 210),
             219 => crate::flycar::label(),
             220 => crate::sky::date_label(false),
             221 => crate::sky::date_label(true),
@@ -1075,7 +1073,6 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         207 => crate::vehicle::toggle_dents(g),
         208 => crate::vehicle::mark(g),
         209 => crate::vehicle::unmark(),
-        k @ 210..=218 => crate::music::run(k - 210),
         219 => crate::flycar::toggle(),
         220 => crate::sky::set_date(),
         221 => crate::sky::old_date(),
@@ -2516,15 +2513,6 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             207 => "The vehicle you sit in, and each you get into: strong, no visible damage, unbreakable lights, no engine or tank fire (saved)",
             208 => "One blip on the vehicle you sit in, or the one you drove last; it follows the vehicle",
             209 => "Takes the vehicle mark off the map",
-            210 => "Music files from a folder on this PC play as the vehicle radio (saved; restarts with the game)",
-            211 => "When the radio is off: a game station pauses it. Over stations: it plays over any station (turn the game's radio volume down)",
-            212 => "The next track",
-            213 => "The track before",
-            214 => "Plays the folder in a random order; off: by name",
-            215 => "My music also plays when you are on foot",
-            216 => "Reads the folder again (subfolders too): mp3, wav, wma, aiff, au",
-            217 => "Enter: the folder whose path is on the clipboard (Explorer: Shift + right click, Copy as path); anything else: the default folder (music in worldsmith's data folder)",
-            218 => "The file playing now",
             220 => "Puts the Day, Month and Year above into the game (the value shown is the game's date now); a save keeps it",
             221 => "The date the game had before Set the date was first used; a save keeps it",
             222 => "The weather's lightning flashes once, whatever the weather",
@@ -3904,7 +3892,6 @@ other=1
             v.push(help_en(&m, &Row::Car(0)));
             v.extend(crate::shape::english());
             v.extend(crate::custom::english());
-            v.extend(crate::music::english());
             v.extend(["Flying car", "Flying car:", "Flying car: on (drive fast, hold the throttle, pull back)"]);
             v.extend(crate::emote::GROUPS);
             m.cars = was;
@@ -3921,7 +3908,7 @@ other=1
             v.extend(crate::animal::english());
             v.extend(crate::owned::english());
             v.extend(["Mixed", "Mixed (each guard his own)"]);
-            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270]).map(Row::Action));
+            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain([144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 170, 171, 172, 173, 174, 175, 180, 181, 183, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270]).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
             }

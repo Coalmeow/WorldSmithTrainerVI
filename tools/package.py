@@ -36,6 +36,29 @@ cargo('-p', 'worldsmith-core', '--no-default-features', '--features', features)
 core = target / 'release' / 'worldsmith_core.dll'
 cargo('-p', 'worldsmith', '--features', 'embed', WORLDSMITH_CORE=str(core))
 
+def imports(dll):
+    """Names of the DLLs a PE file imports statically (its import directory)."""
+    import struct
+    b = dll.read_bytes()
+    pe = struct.unpack_from('<I', b, 0x3c)[0]
+    nsec, opt = struct.unpack_from('<H', b, pe + 6)[0], struct.unpack_from('<H', b, pe + 20)[0]
+    rva = struct.unpack_from('<I', b, pe + 24 + 112 + 8)[0]
+    secs = [struct.unpack_from('<IIII', b, pe + 24 + opt + 40 * i + 8) for i in range(nsec)]
+    off = lambda r: next(r - va + raw for vs, va, rs, raw in secs if va <= r < va + max(vs, rs))
+    names, i = [], off(rva)
+    while (n := struct.unpack_from('<I', b, i + 12)[0]):
+        s = off(n)
+        names.append(b[s:b.index(b'\0', s)].decode().lower())
+        i += 20
+    return names
+
+SAFE = {'kernel32.dll', 'ntdll.dll', 'user32.dll', 'gdi32.dll', 'psapi.dll', 'ws2_32.dll',
+        'bcryptprimitives.dll', 'advapi32.dll', 'bcrypt.dll', 'ole32.dll', 'shell32.dll'}
+for dll in (core, target / 'release' / 'worldsmith.dll'):
+    bad = [n for n in imports(dll) if n not in SAFE and not n.startswith('api-ms-win-')]
+    if bad:
+        sys.exit(f'{dll.name} imports {", ".join(bad)} statically: resolve it at runtime from System32 (tools/package.py SAFE)')
+
 commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ws, capture_output=True, text=True).stdout.strip()
 name = f'worldsmith-{datetime.date.today()}-{commit}'
 d = out / name

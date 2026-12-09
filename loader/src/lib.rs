@@ -167,7 +167,8 @@ static REAL_TBP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 fn real_tbp() -> usize {
     *REAL_TBP.get_or_init(|| {
-        let name: Vec<u16> = "winmm.dll\0".encode_utf16().collect();
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let name: Vec<u16> = format!(r"{root}\System32\winmm.dll").encode_utf16().chain([0]).collect();
         let m = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if m.is_null() {
             return 0;
