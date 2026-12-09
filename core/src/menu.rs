@@ -1638,6 +1638,20 @@ fn refresh_here(g: &Game) {
 
 static PROMPT: Mutex<Option<(&'static str, Option<usize>, usize, std::time::Instant)>> = Mutex::new(None);
 static TOAST_CLOSED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+static WELCOME_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WELCOME_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const WELCOME_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Settings calls this when it finds no settings file: the first run tells the player, once they are in the game, which key opens the menu.
+pub(crate) fn first_run() {
+    WELCOME_WAITING.store(true, Ordering::Relaxed);
+}
+
+fn welcome() -> Option<String> {
+    WELCOME_SINCE.lock().unwrap().as_ref()
+        .filter(|at| at.elapsed() < WELCOME_FOR)
+        .map(|_| tr("worldsmith is loaded: press {key} to open the menu").replacen("{key}", &key_name(KEY_OPEN.load(Ordering::Relaxed)), 1))
+}
 
 pub(crate) fn toast(s: &str) {
     *TOAST_CLOSED.lock().unwrap() = Some((s.to_string(), std::time::Instant::now()));
@@ -1678,8 +1692,13 @@ fn watch(g: &Game) {
 }
 
 fn closed_banner() -> Option<(String, bool)> {
-    if !crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) && let Some((t, ..)) = prompt() {
-        return Some((t.to_string(), true));
+    if !crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) {
+        if let Some((t, ..)) = prompt() {
+            return Some((t.to_string(), true));
+        }
+        if let Some(t) = welcome() {
+            return Some((t, false));
+        }
     }
     let mut r = TOAST_CLOSED.lock().unwrap();
     if r.as_ref().is_some_and(|(_, t)| t.elapsed() > std::time::Duration::from_secs(3)) {
@@ -1711,6 +1730,11 @@ pub fn tick(g: &Game) {
     crate::outfit::note_player(g);
     refresh_here(g);
     watch(g);
+    if WELCOME_WAITING.load(Ordering::Relaxed) && crate::game::player_ped(g).is_ok() {
+        WELCOME_WAITING.store(false, Ordering::Relaxed);
+        *WELCOME_SINCE.lock().unwrap() = Some(std::time::Instant::now());
+        log!("menu: first run: the banner names the key that opens the menu");
+    }
     if let Some(n) = crate::world::NOTICE.lock().unwrap().take() {
         MENU.lock().unwrap().status = n.clone();
         *TOAST_CLOSED.lock().unwrap() = Some((n, std::time::Instant::now()));
@@ -1746,6 +1770,7 @@ pub fn tick(g: &Game) {
                 m.open = !m.open;
                 OPEN.store(m.open, Ordering::Relaxed);
                 end_search(&mut m);
+                *WELCOME_SINCE.lock().unwrap() = None;
                 KEYS.lock().unwrap().clear();
                 if m.open && m.cats[0].is_empty() {
                     load_all(&mut m);
