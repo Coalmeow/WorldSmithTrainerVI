@@ -58,6 +58,26 @@ for dll in (core, target / 'release' / 'worldsmith.dll'):
     bad = [n for n in imports(dll) if n not in SAFE and not n.startswith('api-ms-win-')]
     if bad:
         sys.exit(f'{dll.name} imports {", ".join(bad)} statically: resolve it at runtime from System32 (tools/package.py SAFE)')
+def exports(dll):
+    """Names a PE file exports."""
+    import struct
+    b = dll.read_bytes()
+    pe = struct.unpack_from('<I', b, 0x3c)[0]
+    nsec, opt = struct.unpack_from('<H', b, pe + 6)[0], struct.unpack_from('<H', b, pe + 20)[0]
+    rva = struct.unpack_from('<I', b, pe + 24 + 112)[0]
+    secs = [struct.unpack_from('<IIII', b, pe + 24 + opt + 40 * i + 8) for i in range(nsec)]
+    off = lambda r: next(r - va + raw for vs, va, rs, raw in secs if va <= r < va + max(vs, rs))
+    e = off(rva)
+    n, names = struct.unpack_from('<I', b, e + 24)[0], struct.unpack_from('<I', b, e + 32)[0]
+    out = set()
+    for i in range(n):
+        s = off(struct.unpack_from('<I', b, off(names) + 4 * i)[0])
+        out.add(b[s:b.index(b'\0', s)].decode())
+    return out
+
+lost = set((ws / 'loader' / 'winmm-exports.txt').read_text().split()) - exports(target / 'release' / 'worldsmith.dll')
+if lost:
+    sys.exit(f'worldsmith.dll lacks {len(lost)} winmm exports, e.g. {sorted(lost)[:3]} (loader/build.rs)')
 
 commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ws, capture_output=True, text=True).stdout.strip()
 name = f'worldsmith-{datetime.date.today()}-{commit}'
