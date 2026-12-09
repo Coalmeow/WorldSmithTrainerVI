@@ -42,7 +42,6 @@ fn current() -> String {
         + &crate::weapons::to_settings()
         + &crate::custom::to_settings()
         + &crate::vehicle::to_settings()
-        + &crate::music::to_settings()
         + &crate::flycar::to_settings()
         + &crate::sky::to_settings()
 }
@@ -124,7 +123,6 @@ pub fn load(g: &Game) {
     crate::weapons::from_settings(&text);
     crate::custom::from_settings(&text);
     crate::vehicle::from_settings(&text);
-    crate::music::from_settings(&text);
     crate::flycar::from_settings(&text);
     crate::sky::from_settings(&text);
     crate::shape::from_settings(g, &text);
@@ -175,7 +173,6 @@ pub fn reset_all(g: &Game) -> String {
     crate::weapons::reset();
     crate::vehicle::reset(g);
     crate::sky::reset(g);
-    crate::music::reset();
     crate::flycar::reset();
     for k in 0..2 {
         toggles::set_level(k, 0);
