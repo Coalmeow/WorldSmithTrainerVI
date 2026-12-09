@@ -3501,7 +3501,7 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
         let size = SIZE { cx: w, cy: hh };
         let mut uploaded = UPLOADED.lock().unwrap();
-        if uploaded.as_ref().is_some_and(|(p, at, sz)| Arc::ptr_eq(p, &pixels) && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)) {
+        if uploaded.as_ref().is_some_and(|(p, at, sz)| (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy) && same_pixels(p, &pixels)) {
             return;
         }
         let screen = GetDC(std::ptr::null_mut());
@@ -3527,6 +3527,19 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
+}
+
+/// The same picture: the cached `Arc` itself, or a frame the menu re-rendered without anything changing.
+/// The menu window redraws every tick while it is open, so an idle open menu would otherwise be
+/// uploaded to the window (and recomposited) 20 times a second for an identical picture.
+fn same_pixels(a: &Arc<Vec<u32>>, b: &Arc<Vec<u32>>) -> bool {
+    if Arc::ptr_eq(a, b) {
+        return true;
+    }
+    a.len() == b.len()
+        && unsafe {
+            std::slice::from_raw_parts(a.as_ptr().cast::<u8>(), a.len() * 4) == std::slice::from_raw_parts(b.as_ptr().cast::<u8>(), b.len() * 4)
+        }
 }
 
 fn stack(top: &(i32, i32, Arc<Vec<u32>>), low: &(i32, i32, Arc<Vec<u32>>)) -> (i32, i32, Arc<Vec<u32>>) {
@@ -4054,5 +4067,14 @@ other=1
             std::fs::write(&path, &out).unwrap();
             println!("{} written ({} strings): commit it", path.display(), keys.len());
         }
+    }
+
+    #[test]
+    fn same_pixels_sees_a_rerendered_frame() {
+        let a = Arc::new(vec![0x1122_3344u32, 0xff00_0000]);
+        assert!(same_pixels(&a, &a));
+        assert!(same_pixels(&a, &Arc::new(a.to_vec())));
+        assert!(!same_pixels(&a, &Arc::new(vec![0x1122_3344, 0xff00_0001])));
+        assert!(!same_pixels(&a, &Arc::new(vec![0x1122_3344])));
     }
 }
