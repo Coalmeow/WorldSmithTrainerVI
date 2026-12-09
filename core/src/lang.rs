@@ -81,7 +81,7 @@ fn zh_simplified(tag: &str) -> Option<bool> {
         return None;
     }
     let has = |s: &[&str]| parts.iter().any(|p| s.contains(p));
-    Some(has(&["hans"]) || !has(&["hant", "tw", "hk", "mo"]))
+    Some(has(&["hans"]) || !has(&["hant", "tw", "hk", "mo", "cht"]))
 }
 
 fn pick(prefs: &[String], codes: &[&'static str]) -> &'static str {
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn picks_from_windows_languages() {
-        let codes = ["de", "pt-BR", "zh-CN"];
+        let codes = ["de", "pt-BR", "zh-CN", "zh-TW"];
         let p = |prefs: &[&str]| pick(&prefs.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &codes);
         assert_eq!(p(&["zh-CN", "en-US"]), "zh-CN");
         assert_eq!(p(&["zh-Hans-CN"]), "zh-CN");
@@ -153,10 +153,14 @@ mod tests {
         assert_eq!(p(&["ZH_cn"]), "zh-CN");
         assert_eq!(p(&["en-US", "zh-CN"]), "en");
         assert_eq!(p(&["en-GB", "de-DE"]), "en");
-        assert_eq!(p(&["zh-TW"]), "en");
-        assert_eq!(p(&["zh-Hant-HK", "de-AT"]), "de");
-        assert_eq!(p(&["zh-MO"]), "en");
+        assert_eq!(p(&["zh-TW"]), "zh-TW");
+        assert_eq!(p(&["zh-HK"]), "zh-TW");
+        assert_eq!(p(&["zh-Hant-HK", "de-AT"]), "zh-TW");
+        assert_eq!(p(&["zh-Hant"]), "zh-TW");
+        assert_eq!(p(&["zh-CHT"]), "zh-TW");
+        assert_eq!(p(&["zh-MO"]), "zh-TW");
         assert_eq!(p(&["zh-Hans-TW"]), "zh-CN");
+        assert_eq!(p(&["zh-Hans-HK"]), "zh-CN");
         assert_eq!(p(&["de-CH"]), "de");
         assert_eq!(p(&["pt-PT"]), "pt-BR");
         assert_eq!(p(&["fr-FR", "ja-JP"]), "en");
