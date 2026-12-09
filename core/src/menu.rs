@@ -1704,8 +1704,9 @@ fn row_key(r: &Row) -> usize {
 
 pub fn tick(g: &Game) {
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
-    let press = KEYS.lock().unwrap().pop_front();
-    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
+    // Every key the hook took since the last tick, in order. One a tick let a held key (Windows repeats it at about 30 a second) outrun the 20 ticks a second, and the list kept moving after the key was let go.
+    let presses: Vec<Key> = KEYS.lock().unwrap().drain(..).collect();
+    let mut jobs: Vec<Box<dyn FnOnce() -> String>> = Vec::new();
     crate::outfit::note_player(g);
     refresh_here(g);
     watch(g);
@@ -1730,85 +1731,91 @@ pub fn tick(g: &Game) {
     }
     {
         let mut m = MENU.lock().unwrap();
-        let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
-        let back_key = press == Some(Key::Move(6));
-        if let Some(Key::Move(k)) = press
-            && k < 6
-        {
-            edge[k] = true;
-        }
-        m.keys = now;
-        if edge[0] {
-            m.open = !m.open;
-            OPEN.store(m.open, Ordering::Relaxed);
-            end_search(&mut m);
-            KEYS.lock().unwrap().clear();
-            if m.open && m.cats[0].is_empty() {
-                load_all(&mut m);
+        // The body runs once with no key too: the open key is polled, not queued.
+        for press in presses.into_iter().map(Some).chain(std::iter::once(None)) {
+            let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
+            let back_key = press == Some(Key::Move(6));
+            if let Some(Key::Move(k)) = press
+                && k < 6
+            {
+                edge[k] = true;
             }
-            if m.rows.is_empty() {
-                m.sel = vec![0];
-                rebuild(&mut m);
-                reopen_page(&mut m);
-            }
-            if m.open && let Some((_, section, action)) = prompt() {
-                *PROMPT.lock().unwrap() = None;
-                go_to(&mut m, section, Row::Action(action));
-            }
-        }
-        if !m.open {
-            wake(false);
-            return;
-        }
-        if m.entry.is_some() {
-            job = entry_key(g, &mut m, press);
-        } else if m.search.is_some() {
-            job = search_key(g, &mut m, press);
-        } else {
-            let n = m.rows.len().max(1);
-            let level = m.sel.len() - 1;
-            if edge[1] { m.sel[level] = (m.sel[level] + n - 1) % n }
-            if edge[2] { m.sel[level] = (m.sel[level] + 1) % n }
-            if let Some(Key::Jump(d)) = press { m.sel[level] = jump(m.sel[level], n, d) }
-            if press == Some(Key::Tab) { start_search(&mut m) }
-            if press == Some(Key::Rename) && let Some(r) = m.rows.get(m.sel[level]).cloned() { rename(&mut m, &r) }
-            let on_slider = match m.rows.get(m.sel[level]) {
-                Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
-                _ => None,
-            };
-            let stepper = match m.rows.get(m.sel[level]) {
-                Some(&Row::Num(i)) => Some(i),
-                Some(Row::Fine(0)) => m.fine,
-                _ => None,
-            };
-            if (edge[2 + 1] || edge[4]) && let Some(i) = stepper {
-                let (g, up) = (*g, edge[4]);
-                job = Some(Box::new(move || crate::values::more(&g, i, up)));
-            } else if edge[2 + 1] && let Some(i) = on_slider {
-                let g = *g;
-                job = Some(Box::new(move || slide_back(&g, i)));
-            } else if (edge[2 + 1] || back_key) && level > 0 {
-                m.sel.pop();
-                if m.cars.as_ref().is_some_and(|c| c.0 == 182) {
-                    m.cars = Some((181, emote_page()));
-                } else if m.fine.is_none()
-                    && let Some((f, p)) = open_pages(&m).and_then(|f| m.cars.as_ref().and_then(|c| (f.back)(c.0)).map(|p| (f, p)))
-                {
-                    m.cars = Some((p, (f.rows)(g, p)));
-                } else if m.fine.take().is_some() || m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
-                } else if m.var_group.take().is_some() {
-                } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
-                    m.section = m.trail.pop().unwrap_or_else(|| m.section.and_then(parent));
+            m.keys = now;
+            if edge[0] {
+                m.open = !m.open;
+                OPEN.store(m.open, Ordering::Relaxed);
+                end_search(&mut m);
+                KEYS.lock().unwrap().clear();
+                if m.open && m.cats[0].is_empty() {
+                    load_all(&mut m);
                 }
-                rebuild(&mut m);
+                if m.rows.is_empty() {
+                    m.sel = vec![0];
+                    rebuild(&mut m);
+                    reopen_page(&mut m);
+                }
+                if m.open && let Some((_, section, action)) = prompt() {
+                    *PROMPT.lock().unwrap() = None;
+                    go_to(&mut m, section, Row::Action(action));
+                }
             }
-            if (edge[5] || edge[4] && stepper.is_none()) && let Some(r) = m.rows.get(m.sel[level]).cloned() {
-                job = activate(g, &mut m, r, edge[4]);
+            if !m.open {
+                break;
             }
+            if m.entry.is_some() {
+                jobs.extend(entry_key(g, &mut m, press));
+            } else if m.search.is_some() {
+                jobs.extend(search_key(g, &mut m, press));
+            } else {
+                let n = m.rows.len().max(1);
+                let level = m.sel.len() - 1;
+                if edge[1] { m.sel[level] = (m.sel[level] + n - 1) % n }
+                if edge[2] { m.sel[level] = (m.sel[level] + 1) % n }
+                if let Some(Key::Jump(d)) = press { m.sel[level] = jump(m.sel[level], n, d) }
+                if press == Some(Key::Tab) { start_search(&mut m) }
+                if press == Some(Key::Rename) && let Some(r) = m.rows.get(m.sel[level]).cloned() { rename(&mut m, &r) }
+                let on_slider = match m.rows.get(m.sel[level]) {
+                    Some(&Row::Action(i)) if m.at.is_none() && slider(i).is_some() => Some(i),
+                    _ => None,
+                };
+                let stepper = match m.rows.get(m.sel[level]) {
+                    Some(&Row::Num(i)) => Some(i),
+                    Some(Row::Fine(0)) => m.fine,
+                    _ => None,
+                };
+                if (edge[2 + 1] || edge[4]) && let Some(i) = stepper {
+                    let (g, up) = (*g, edge[4]);
+                    jobs.push(Box::new(move || crate::values::more(&g, i, up)));
+                } else if edge[2 + 1] && let Some(i) = on_slider {
+                    let g = *g;
+                    jobs.push(Box::new(move || slide_back(&g, i)));
+                } else if (edge[2 + 1] || back_key) && level > 0 {
+                    m.sel.pop();
+                    if m.cars.as_ref().is_some_and(|c| c.0 == 182) {
+                        m.cars = Some((181, emote_page()));
+                    } else if m.fine.is_none()
+                        && let Some((f, p)) = open_pages(&m).and_then(|f| m.cars.as_ref().and_then(|c| (f.back)(c.0)).map(|p| (f, p)))
+                    {
+                        m.cars = Some((p, (f.rows)(g, p)));
+                    } else if m.fine.take().is_some() || m.pick.take().is_some() || m.cars.take().is_some() || std::mem::take(&mut m.slots) || std::mem::take(&mut m.saved) {
+                    } else if m.var_group.take().is_some() {
+                    } else if m.var.take().is_none() && m.list.take().is_none() && m.path.pop().is_none() && m.at.take().is_none() {
+                        m.section = m.trail.pop().unwrap_or_else(|| m.section.and_then(parent));
+                    }
+                    rebuild(&mut m);
+                }
+                if (edge[5] || edge[4] && stepper.is_none()) && let Some(r) = m.rows.get(m.sel[level]).cloned() {
+                    jobs.extend(activate(g, &mut m, r, edge[4]));
+                }
+        }
         }
         note_page(&m);
     }
-    if let Some(job) = job {
+    if !MENU.lock().unwrap().open {
+        wake(false);
+        return;
+    }
+    for job in jobs {
         MENU.lock().unwrap().status = tr("working...").into();
         let s = job();
         log!("menu: {s}");
