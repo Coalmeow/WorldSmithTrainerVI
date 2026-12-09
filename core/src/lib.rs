@@ -47,7 +47,6 @@ mod mem;
 mod menu;
 mod npcs;
 mod owned;
-mod music;
 mod mission;
 mod natives;
 mod outfit;
@@ -123,7 +122,6 @@ pub extern "C" fn ws_stop() {
     fov::remove();
     weapons::remove();
     vehicle::stop();
-    music::stop();
     hide::remove();
     speed::remove();
     mission::set_opening(false);
@@ -183,7 +181,6 @@ fn run() {
             wanted::tick(&g);
             wallet::tick(&g);
             toggles::run_tick(&g);
-            music::tick();
             world::traffic_tick(&g);
             world::chaos_tick(&g);
             player::tick(&g);

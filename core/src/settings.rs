@@ -42,7 +42,6 @@ fn current() -> String {
         + &crate::weapons::to_settings()
         + &crate::custom::to_settings()
         + &crate::vehicle::to_settings()
-        + &crate::music::to_settings()
         + &crate::flycar::to_settings()
         + &crate::sky::to_settings()
 }
@@ -81,6 +80,9 @@ pub fn save() {
 
 pub fn load(g: &Game) {
     let text = crate::log::beside("settings.txt").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    if text.is_empty() {
+        crate::menu::first_run();
+    }
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
     let on = |k: &str| get(k) == Some("1");
     let bits = get("toggles").and_then(|v| u64::from_str_radix(v, 16).ok()).unwrap_or(0);
@@ -121,7 +123,6 @@ pub fn load(g: &Game) {
     crate::weapons::from_settings(&text);
     crate::custom::from_settings(&text);
     crate::vehicle::from_settings(&text);
-    crate::music::from_settings(&text);
     crate::flycar::from_settings(&text);
     crate::sky::from_settings(&text);
     crate::shape::from_settings(g, &text);
@@ -172,7 +173,6 @@ pub fn reset_all(g: &Game) -> String {
     crate::weapons::reset();
     crate::vehicle::reset(g);
     crate::sky::reset(g);
-    crate::music::reset();
     crate::flycar::reset();
     for k in 0..2 {
         toggles::set_level(k, 0);
