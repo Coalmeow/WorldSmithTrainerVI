@@ -26,4 +26,70 @@ fn main() {
         bytes = bytes.join(","),
     );
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("winmm_stubs.rs"), src).unwrap();
+    version_info();
+}
+
+fn version_info() {
+    println!("cargo:rerun-if-env-changed=WORLDSMITH_VERSION");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let v = std::env::var("WORLDSMITH_VERSION").unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").unwrap());
+    let mut n: Vec<u16> = v.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+    n.resize(4, 0);
+    let rc = format!(
+        r#"1 VERSIONINFO
+FILEVERSION {a},{b},{c},{d}
+PRODUCTVERSION {a},{b},{c},{d}
+FILEOS 0x40004
+FILETYPE 2
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "worldsmithh"
+      VALUE "FileDescription", "worldsmith: in-game trainer menu (game mod)"
+      VALUE "FileVersion", "{v}"
+      VALUE "InternalName", "worldsmith"
+      VALUE "LegalCopyright", "worldsmith by worldsmithh and contributors, GPL-3.0-or-later"
+      VALUE "OriginalFilename", "worldsmith.dll"
+      VALUE "ProductName", "worldsmith"
+      VALUE "ProductVersion", "{v}"
+      VALUE "Comments", "Source: https://github.com/worldsmithh/WorldSmithTrainerVI"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#,
+        a = n[0],
+        b = n[1],
+        c = n[2],
+        d = n[3]
+    );
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let (src, res) = (out.join("version.rc"), out.join("version.res"));
+    std::fs::write(&src, rc).unwrap();
+    let Some(tool) = rc_exe() else {
+        println!("cargo:warning=rc.exe (Windows SDK) not found: DLL built without version info");
+        return;
+    };
+    match std::process::Command::new(tool).arg("/nologo").arg("/fo").arg(&res).arg(&src).status() {
+        Ok(s) if s.success() => println!("cargo:rustc-cdylib-link-arg={}", res.display()),
+        _ => println!("cargo:warning=rc.exe failed: DLL built without version info"),
+    }
+}
+
+fn rc_exe() -> Option<std::path::PathBuf> {
+    if let Some(rc) = std::env::var_os("RC") {
+        return Some(rc.into());
+    }
+    let pf = std::env::var_os("ProgramFiles(x86)")?;
+    let bin = std::path::Path::new(&pf).join(r"Windows Kits\10\bin");
+    let mut dirs: Vec<_> = std::fs::read_dir(bin).ok()?.flatten().map(|e| e.path()).filter(|p| p.join(r"x64\rc.exe").is_file()).collect();
+    dirs.sort();
+    dirs.pop().map(|d| d.join(r"x64\rc.exe"))
 }

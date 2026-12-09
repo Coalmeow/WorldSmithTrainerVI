@@ -2686,11 +2686,12 @@ fn row_view(l: String) -> (String, Tail) {
     if let Some((t, d)) = l.split_once('\t') {
         return (t.into(), Tail::Detail(d.into()));
     }
-    if let Some(t) = l.strip_suffix(": on") {
-        return (t.into(), Tail::Toggle(true));
-    }
-    if let Some(t) = l.strip_suffix(": off") {
-        return (t.into(), Tail::Toggle(false));
+    for (word, on) in [("on", true), ("off", false)] {
+        for w in [word, tr(word)] {
+            if let Some(t) = l.strip_suffix(&format!(": {w}")) {
+                return (t.into(), Tail::Toggle(on));
+            }
+        }
     }
     if let Some((t, rest)) = l.split_once("  \u{25b8}") {
         let n = rest.trim().trim_start_matches('(').trim_end_matches(')').parse().ok();
