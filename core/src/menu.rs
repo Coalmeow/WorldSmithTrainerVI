@@ -3978,6 +3978,7 @@ other=1
 "));
     }
 
+    #[test]
     fn no_language_keeps_a_gone_string() {
         fn sources(dir: &std::path::Path, out: &mut String) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
