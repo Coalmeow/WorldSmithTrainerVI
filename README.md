@@ -47,7 +47,7 @@ copies the mod in, and tells you where it went:
   Done. Start the game and press F8 to open the menu.
 ```
 
-**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left.
+**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left. The first time, a banner at the top names the key until you open the menu once.
 
 **Updating:** download the new zip and run its `Install.cmd`. It replaces the old version and keeps
 your settings.
@@ -122,7 +122,7 @@ uses that `winmm.dll`.
 - **Larp builds load the mod by themselves**: CNF Larp, LarpCity and the others need no loader window any more ([Install › B](#b-cnf-larp-and-other-larp-builds)). `Install.cmd` works with VI-DLL-Loader and with builds that have their own `mods` folder, and never replaces another mod's files.
 - **Wardrobe & Appearance**: any clothing piece, hair and tattoos for the character you play; **What you wear**, **Saved looks**, **Body shape**, **Jiggle fine tune**.
 - **Weapons**: every weapon and variant, loadouts, carry all, no spread, infinite ammo.
-- **Vehicles**: **Customise** like the customs shop, **Flying car**, **My music** as the radio.
+- **Vehicles**: **Customise** like the customs shop and **Flying car**.
 - **Bodyguards** page (presets, invincible), **Play as an animal**, **Dances & emotes**, **Teleport gun**, **Into the nearest train**, **Go back**.
 - **World**: clock & date, every weather type, interiors, traffic switches, the whole props catalogue; **Skip intro movies**, **Skip mission**.
 - **Camera**: **Field of view**, **Graphics** sliders (depth of field, motion blur, colour filter, chromatic aberration), **Game speed**, **Hide me**.
@@ -244,13 +244,23 @@ Numpad works too (8 / 2 / 4 / 6 move, 5 open or run, 0 back). Your settings are 
 
 | Button | |
 |---|---|
-| **RB + D-pad left** | open / close the menu (the controller drives it) |
-| **D-pad ↑ ↓** | move (hold to scroll) |
-| **D-pad → / A** | open, run, switch |
-| **D-pad ←** | back, or less on a slider |
+| **RB + D-pad left** | open / close the menu (the controller drives it; Menu › Keys: pick another combo) |
+| **D-pad ↑ ↓ / left stick ↑ ↓** | move (hold to scroll) |
+| **D-pad → / A** | open, run, switch (on a saved look, position or person, A uses it and D-pad → saves over it) |
+| **D-pad ← / left stick ←** | back, or less on a slider |
 | **B** | back (closes on the first page) |
 | **Y** | search |
 | **RB + D-pad down** | first person (not while the controller drives the menu; Menu › Keys: pick another or Off) |
+
+**PlayStation pads** (DualSense, DualSense Edge, DualShock 4, over USB or Bluetooth) work without
+Steam Input or DS4Windows: Cross = A, Circle = B, Square = X, Triangle = Y, L1 / R1 = LB / RB,
+L2 / R2 = LT / RT, so **R1 + D-pad left** opens the menu.
+
+**Quick menu**: press **Q** (controller: **X**) on any menu row (teleport to waypoint, god mode,
+noclip, ...), page (Clothes, Vehicle tuning, ...) or saved look, position or person to add it to
+your quick menu, up to 10; again takes it off. A page there jumps straight into it. Give
+the quick menu an F-key and / or a controller combo in Menu › Keys › Quick menu, and that one press
+opens just your rows from the game (press it again to close).
 
 While the controller drives the menu, the game ignores those buttons (no phone, no jumping) and
 your character stands still; the right stick still looks around. A menu opened with F8 leaves the

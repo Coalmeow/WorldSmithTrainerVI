@@ -1,6 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-use crate::hotkey::{PAD_A, PAD_B, PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_RB, PAD_Y};
+use crate::hotkey::{PAD_A, PAD_B, PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_OPEN, PAD_X, PAD_Y};
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
@@ -151,11 +151,11 @@ fn release() {
 
 const DISABLE_CONTROL_ACTION: u64 = 0xf863_0943_0166_4992;
 
-const BLOCKED: [&str; 16] = [
+const BLOCKED: [&str; 17] = [
     "INPUT_FRONTEND_UP", "INPUT_FRONTEND_DOWN", "INPUT_FRONTEND_LEFT", "INPUT_FRONTEND_RIGHT",
     "INPUT_FRONTEND_ACCEPT", "INPUT_FRONTEND_CANCEL", "INPUT_FRONTEND_LB", "INPUT_FRONTEND_RB",
     "INPUT_SCRIPT_PAD_UP", "INPUT_SCRIPT_PAD_DOWN", "INPUT_SCRIPT_PAD_LEFT", "INPUT_SCRIPT_PAD_RIGHT",
-    "INPUT_SCRIPT_RDOWN", "INPUT_SCRIPT_RRIGHT", "INPUT_PHONE", "INPUT_JUMP",
+    "INPUT_SCRIPT_RDOWN", "INPUT_SCRIPT_RRIGHT", "INPUT_SCRIPT_RLEFT", "INPUT_PHONE", "INPUT_JUMP",
 ];
 
 pub fn frame() {
@@ -188,23 +188,35 @@ fn run() {
     let (mut prev, mut repeat_at, mut grace_until) = (0u32, Instant::now(), Instant::now());
     let mut stale = 0u32;
     while crate::nap(Duration::from_millis(15)) {
-        let held = crate::hotkey::pad_buttons();
+        let held = crate::hotkey::pad_buttons() | crate::hotkey::pad_stick();
         let down = held & !prev;
         prev = held;
         stale &= held;
         let now = Instant::now();
         let open = crate::menu::is_open();
-        if held & PAD_RB != 0 && down & PAD_DPAD_LEFT != 0 {
+        let combo = PAD_OPEN.load(Ordering::Relaxed);
+        if held & combo == combo && down & combo != 0 {
+            let name = crate::hotkey::open_label(crate::hotkey::open_choice());
             if open && active() {
                 crate::menu::remote("close");
-                log!("pad: RB + D-pad left closes the menu");
+                log!("pad: {name} closes the menu");
             } else {
                 if !open {
                     crate::menu::remote("open");
                 }
                 ACTIVE.store(true, Ordering::Relaxed);
-                log!("pad: RB + D-pad left: the controller drives the menu");
+                log!("pad: {name}: the controller drives the menu");
             }
+            grace_until = now + GRACE;
+            stale = held;
+            continue;
+        }
+        let quick = crate::quick::PAD.load(Ordering::Relaxed);
+        if quick != 0 && held & quick == quick && down & quick != 0 && crate::quick::pad_free(quick) {
+            crate::menu::remote("quick");
+            let now_open = crate::menu::is_open();
+            ACTIVE.store(now_open, Ordering::Relaxed);
+            log!("pad: quick menu {}", if now_open { "opened: the controller drives it" } else { "closed" });
             grace_until = now + GRACE;
             stale = held;
             continue;
@@ -233,7 +245,7 @@ fn run() {
             crate::menu::remote(k);
             repeat_at = now + REPEAT;
         }
-        for (bit, k) in [(PAD_A, if crate::menu::on_number() { "run" } else { "enter" }), (PAD_Y, "tab")] {
+        for (bit, k) in [(PAD_A, "run"), (PAD_Y, "tab"), (PAD_X, "pick")] {
             if down & bit != 0 {
                 crate::menu::remote(k);
             }
